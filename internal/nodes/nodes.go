@@ -195,8 +195,9 @@ func parseLink(link string) (Node, error) {
 	if n.Fingerprint == "" {
 		n.Fingerprint = "chrome"
 	}
+	// одно соединение без пачек запросов, голосу так ровнее
 	if n.Mode == "" || n.Mode == "auto" {
-		n.Mode = "packet-up"
+		n.Mode = "stream-one"
 	}
 	if extra := q.Get("extra"); extra != "" {
 		if !json.Valid([]byte(extra)) {
