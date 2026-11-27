@@ -80,7 +80,19 @@ func ApplyNodes(r Runner, c Controller, set nodes.Set, dry bool) (NodesResult, e
 		}
 		return fmt.Errorf("ни одна нода не ответила через новый конфиг")
 	}
-	return res, applyPlan(r, plan, nc.RestartProxy, verify)
+	restart := nc.RestartProxy
+	for _, ch := range plan.Changes {
+		if ch.Path == openwrtServersPath {
+			restart = func(r Runner) error {
+				if err := nc.RestartProxy(r); err != nil {
+					return err
+				}
+				return (OpenWrt{}).RestartDNS(r)
+			}
+			break
+		}
+	}
+	return res, applyPlan(r, plan, restart, verify)
 }
 
 type NodeState struct {
@@ -158,6 +170,12 @@ func (k Keenetic) PlanNodes(r Runner, set nodes.Set) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	if set.ResourceRoutes != nil {
+		newRouting, err = keeneticResourceRules(routing, newRouting, set.ResourceRoutes)
+		if err != nil {
+			return nil, err
+		}
+	}
 	users, err := keeneticDomains(routing)
 	if err != nil {
 		return nil, err
@@ -209,6 +227,12 @@ func (k Keenetic) PlanNodes(r Runner, set nodes.Set) (*Plan, error) {
 			},
 		})
 	}
+	if set.ResourceRoutes != nil && !plan.Empty() {
+		for i := range plan.Changes {
+			plan.Changes[i].RemoteCheck = ""
+		}
+		plan.Changes[len(plan.Changes)-1].RemoteCheck = keeneticCheckStagedConfig(plan.Changes)
+	}
 	return plan, nil
 }
 
@@ -226,6 +250,11 @@ func keeneticWithNodes(text string, set nodes.Set) (string, error) {
 	for _, n := range set.Nodes {
 		items = append(items, json.RawMessage(nodes.Compact(n.Outbound(0))))
 	}
+	for _, route := range set.ResourceRoutes {
+		if route.Host != "" {
+			items = append(items, json.RawMessage(nodes.Compact(route.Outbound(0))))
+		}
+	}
 	main := false
 	for _, raw := range outs {
 		var o struct {
@@ -236,6 +265,9 @@ func keeneticWithNodes(text string, set nodes.Set) (string, error) {
 		}
 		if o.Tag == keeneticMainTag || strings.HasPrefix(o.Tag, nodes.TagPrefix) {
 			main = true
+			continue
+		}
+		if replaceResourceTag(o.Tag, set.ResourceRoutes) {
 			continue
 		}
 		items = append(items, raw)
@@ -412,13 +444,17 @@ func yamlItems(body []string) ([]yamlItem, int, error) {
 }
 
 func yamlItemTag(lines []string, indent int) string {
+	return yamlItemField(lines, indent, "tag")
+}
+
+func yamlItemField(lines []string, indent int, key string) string {
 	first := strings.TrimSpace(lines[0])[2:]
 	if strings.HasPrefix(first, "{") {
-		var o struct {
-			Tag string `json:"tag"`
-		}
+		var o map[string]json.RawMessage
 		_ = json.Unmarshal([]byte(first), &o)
-		return o.Tag
+		var v string
+		_ = json.Unmarshal(o[key], &v)
+		return v
 	}
 	cands := []string{first}
 	for _, l := range lines[1:] {
@@ -427,7 +463,7 @@ func yamlItemTag(lines []string, indent int) string {
 		}
 	}
 	for _, c := range cands {
-		if v, ok := strings.CutPrefix(c, "tag:"); ok {
+		if v, ok := strings.CutPrefix(c, key+":"); ok {
 			return strings.Trim(strings.TrimSpace(v), `"'`)
 		}
 	}
@@ -469,36 +505,51 @@ func (OpenWrt) PlanNodes(r Runner, set nodes.Set) (*Plan, error) {
 		return nil, err
 	}
 	plan := &Plan{}
-	if sameText(updated, text) {
-		return plan, nil
-	}
 	balancers := "balancers: " + nodes.Compact([]nodes.Balancer{set.Balancer(openwrtMainTag)})
-	plan.Changes = append(plan.Changes, FileChange{
-		Path:    openwrtXrayConfigPath,
-		Before:  text,
-		Content: updated,
-		Validate: func(content string) error {
-			tags, err := openwrtNodeTags(content)
-			if err != nil {
-				return err
-			}
-			if strings.Join(tags, ",") != strings.Join(set.Tags(), ",") {
-				return fmt.Errorf("ноды собраны неверно")
-			}
-			lines := splitLines(content)
-			start, end, _ := yamlSection(lines, "routing")
-			bal, main := false, false
-			for _, l := range lines[start+1 : end] {
-				bal = bal || strings.TrimSpace(l) == balancers
-				main = main || openwrtMainRuleRe.MatchString(l)
-			}
-			if !bal || main {
-				return fmt.Errorf("балансировщик собран неверно")
-			}
-			return nil
-		},
-		RemoteCheck: xrayTest("XRAY_LOCATION_ASSET=/usr/share/xray ", "yaml"),
-	})
+	if !sameText(updated, text) {
+		plan.Changes = append(plan.Changes, FileChange{
+			Path:    openwrtXrayConfigPath,
+			Before:  text,
+			Content: updated,
+			Validate: func(content string) error {
+				tags, err := openwrtNodeTags(content)
+				if err != nil {
+					return err
+				}
+				if strings.Join(tags, ",") != strings.Join(set.Tags(), ",") {
+					return fmt.Errorf("ноды собраны неверно")
+				}
+				lines := splitLines(content)
+				start, end, _ := yamlSection(lines, "routing")
+				bal, main := false, false
+				for _, l := range lines[start+1 : end] {
+					bal = bal || strings.TrimSpace(l) == balancers
+					main = main || openwrtMainRuleRe.MatchString(l)
+				}
+				if !bal || main {
+					return fmt.Errorf("балансировщик собран неверно")
+				}
+				return nil
+			},
+			RemoteCheck: xrayTest("XRAY_LOCATION_ASSET=/usr/share/xray ", "yaml"),
+		})
+	}
+	if set.ResourceRoutes != nil {
+		servers, err := readFile(r, openwrtServersPath)
+		if err != nil {
+			return nil, err
+		}
+		updated, err := openwrtWithResourceDNS(servers, set.ResourceRoutes)
+		if err != nil {
+			return nil, err
+		}
+		if !sameText(servers, updated) {
+			plan.Changes = append(plan.Changes, FileChange{
+				Path: openwrtServersPath, Before: servers, Content: updated,
+				RemoteCheck: "dnsmasq --test -C /dev/null --servers-file=%s",
+			})
+		}
+	}
 	return plan, nil
 }
 
@@ -519,6 +570,9 @@ func openwrtWithNodes(text string, set nodes.Set) (string, error) {
 	var out []string
 	placed := false
 	for _, it := range items {
+		if set.ResourceRoutes != nil && resourceTag(it.tag) {
+			continue
+		}
 		if it.tag != openwrtMainTag && !strings.HasPrefix(it.tag, nodes.TagPrefix) {
 			out = append(out, it.lines...)
 			continue
@@ -526,6 +580,11 @@ func openwrtWithNodes(text string, set nodes.Set) (string, error) {
 		if !placed {
 			for _, n := range set.Nodes {
 				out = append(out, strings.Repeat(" ", indent)+"- "+nodes.Compact(n.Outbound(openwrtMark)))
+			}
+			for _, route := range set.ResourceRoutes {
+				if route.Host != "" {
+					out = append(out, strings.Repeat(" ", indent)+"- "+nodes.Compact(route.Outbound(openwrtMark)))
+				}
 			}
 			placed = true
 		}
@@ -579,6 +638,12 @@ func openwrtWithNodes(text string, set nodes.Set) (string, error) {
 	}
 	if !replaced {
 		lines = append(lines, obs)
+	}
+	if set.ResourceRoutes != nil {
+		lines, err = openwrtResourceRules(lines, set.ResourceRoutes)
+		if err != nil {
+			return fail("%v", err)
+		}
 	}
 	return strings.Join(lines, "\n") + "\n", nil
 }

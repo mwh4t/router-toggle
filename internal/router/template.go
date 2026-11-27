@@ -108,6 +108,10 @@ func (Keenetic) PlanTemplate(r Runner, template string, _ Expander) (*Plan, erro
 			return nil, err
 		}
 	}
+	updated, err = keeneticResourceRules(text, updated, nil)
+	if err != nil {
+		return nil, err
+	}
 
 	plan := &Plan{}
 	if sameText(updated, text) {
@@ -145,7 +149,12 @@ func (OpenWrt) PlanTemplate(r Runner, template string, expand Expander) (*Plan, 
 	}
 	entries := openwrtDomains(text)
 	head, _ := splitSection(template)
-	updated, err := openwrtWithUser(head, entries, expand)
+	currentHead, _ := splitSection(text)
+	_, resourceDomains, err := splitResourceDNS(currentHead)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := openwrtWithUser(openwrtResourceDNS(head, resourceDomains), entries, expand)
 	if err != nil {
 		return nil, err
 	}

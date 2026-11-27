@@ -84,6 +84,29 @@ type DomainChangeRequest struct {
 	Name     string `json:"name"`
 }
 
+type ResourceRoutesRequest struct {
+	ActionRequest
+	Resource string  `json:"resource,omitempty"`
+	Host     *string `json:"host,omitempty"` // отсутствует при чтении, "" при сбросе
+}
+
+type ResourceHost struct {
+	Host string `json:"host"`
+	Name string `json:"name"`
+}
+
+type ResourceBinding struct {
+	Resource string `json:"resource"`
+	Host     string `json:"host"`
+	Status   string `json:"status"`
+}
+
+type ResourceRoutesResponse struct {
+	Hosts    []ResourceHost    `json:"hosts"`
+	Bindings []ResourceBinding `json:"bindings"`
+	Status   string            `json:"status,omitempty"`
+}
+
 type ActionRequest struct {
 	Code     string `json:"code,omitempty"`
 	RouterID int    `json:"router_id,omitempty"`
@@ -263,6 +286,7 @@ const (
 	ErrDomainInvalid   = "E-22"
 	ErrTemplateInvalid = "E-23"
 	ErrSubInvalid      = "E-24"
+	ErrResourceHost    = "E-25"
 	ErrInternal        = "E-20"
 )
 
@@ -284,6 +308,7 @@ var messages = map[string]string{
 	ErrDomainInvalid:   "Не нашёл такой ресурс и не похоже на адрес сайта.",
 	ErrTemplateInvalid: "Эталон не прошёл проверку.",
 	ErrSubInvalid:      "Подписка не подошла.",
+	ErrResourceHost:    "Этот сервер сейчас недоступен в подписке роутера.",
 	ErrInternal:        "Внутренняя ошибка. Администратор уведомлён.",
 }
 

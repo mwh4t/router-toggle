@@ -102,6 +102,7 @@ func main() {
 	mux.HandleFunc("/v1/domains/search", s.handleDomainSearch)
 	mux.HandleFunc("/v1/domains/add", s.handleDomainAdd)
 	mux.HandleFunc("/v1/domains/remove", s.handleDomainRemove)
+	mux.HandleFunc("/v1/resource-routes", s.handleResourceRoutes)
 	mux.HandleFunc("/v1/templates", s.handleTemplates)
 	mux.HandleFunc("/v1/templates/upload", s.handleTemplateUpload)
 	mux.HandleFunc("/v1/templates/apply", s.handleTemplateApply)

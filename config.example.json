@@ -4,6 +4,8 @@
   "geosite_path": "/etc/router-toggle/dlc.dat",
   "templates_dir": "/etc/router-toggle/templates",
   "hosts_mark": "· Роутер",
+  "router_hosts": [],
+  "resource_hosts": [],
   "server_key": "openssl rand -hex 32",
   "admin_code": "от 16 символов из A-Z без I и O и цифр 2-9",
   "telegram_token": "токен админского бота",

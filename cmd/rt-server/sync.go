@@ -23,6 +23,11 @@ func (s *server) handleRouterSub(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) || !s.adminOnly(w, r, req.Code) {
 		return
 	}
+	if !s.locks.acquire(req.RouterID) {
+		writeError(w, http.StatusConflict, api.ErrRouterBusy, nil)
+		return
+	}
+	defer s.locks.release(req.RouterID)
 	rc, err := s.st.Router(req.RouterID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, api.ErrBadCode, err)
@@ -42,7 +47,7 @@ func (s *server) handleRouterSub(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.Log(rc.ID, "admin", "sub_set", true, "ok", maskSub(link))
 	rc.SubURL, rc.NodesHash = link, ""
-	writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouter(rc, true, true, false)}})
+	writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouterLocked(rc, true, true, false)}})
 }
 
 var panelIDRe = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
@@ -83,6 +88,11 @@ func (s *server) handleRouterPrimary(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) || !s.adminOnly(w, r, req.Code) {
 		return
 	}
+	if !s.locks.acquire(req.RouterID) {
+		writeError(w, http.StatusConflict, api.ErrRouterBusy, nil)
+		return
+	}
+	defer s.locks.release(req.RouterID)
 	rc, err := s.st.Router(req.RouterID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, api.ErrBadCode, err)
@@ -96,7 +106,7 @@ func (s *server) handleRouterPrimary(w http.ResponseWriter, r *http.Request) {
 		}
 		s.st.Log(rc.ID, "admin", "primary", true, "ok", "auto")
 		rc.Preferred = ""
-		writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouter(rc, true, true, false)}})
+		writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouterLocked(rc, true, true, false)}})
 		return
 	}
 	if rc.SubURL == "" {
@@ -122,7 +132,7 @@ func (s *server) handleRouterPrimary(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.Log(rc.ID, "admin", "primary", true, "ok", "prefer "+want)
 	rc.Primary, rc.Preferred = tag, tag
-	writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouter(rc, false, true, false)}})
+	writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouterLocked(rc, false, true, false)}})
 }
 
 // роутер в панели виден как отдельное устройство владельца
@@ -135,13 +145,8 @@ func device(rc store.Router) nodes.Device {
 }
 
 func (s *server) fetch(rc store.Router, link string) (nodes.Set, error) {
-	set, err := nodes.Fetch(link, device(rc))
-	if err != nil {
-		return set, err
-	}
-	set = set.Only(s.cfg.HostsMark)
-	set.Primary = rc.Primary
-	return set, nil
+	set, _, err := s.subscription(rc, link)
+	return set, err
 }
 
 const (
@@ -193,7 +198,11 @@ func pickPrimary(set nodes.Set, speeds map[string]float64, preferred string) str
 		}
 	}
 	if set.Has(preferred) {
-		if speeds[preferred] == 0 && speeds[best] > 0 || speeds[preferred] > 0 && speeds[best] >= speeds[preferred]*preferMargin {
+		speed, measured := speeds[preferred]
+		if !measured {
+			return preferred
+		}
+		if speed == 0 && speeds[best] > 0 || speed > 0 && speeds[best] >= speed*preferMargin {
 			return best
 		}
 		return preferred
@@ -280,6 +289,22 @@ func (s *server) handleSync(w http.ResponseWriter, r *http.Request) {
 
 // без force только при новых нодах или пора замерять
 func (s *server) syncRouter(rc store.Router, dry, force, measure bool) api.SyncResult {
+	if !dry || measure {
+		if !s.locks.acquire(rc.ID) {
+			return api.SyncResult{Router: routerInfo(rc, actor{admin: true}), Sub: maskSub(rc.SubURL), Status: "busy"}
+		}
+		defer s.locks.release(rc.ID)
+		current, err := s.st.Router(rc.ID)
+		if err != nil {
+			return api.SyncResult{Router: routerInfo(rc, actor{admin: true}), Status: "error", Message: err.Error()}
+		}
+		rc = current
+	}
+	measure = measure || !dry && time.Since(rc.MeasuredAt) > measureEvery
+	return s.syncRouterLocked(rc, dry, force, measure)
+}
+
+func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api.SyncResult {
 	res := api.SyncResult{Router: routerInfo(rc, actor{admin: true}), Sub: maskSub(rc.SubURL)}
 	if rc.SubURL == "" {
 		res.Status = "no_sub"
@@ -296,20 +321,12 @@ func (s *server) syncRouter(rc store.Router, dry, force, measure bool) api.SyncR
 	}
 	res.Preferred = strings.TrimPrefix(rc.Preferred, nodes.TagPrefix)
 	res.Speeds = shortSpeeds(rc.Speeds)
-	measure = measure || !dry && time.Since(rc.MeasuredAt) > measureEvery
 	if !force && !measure && set.Hash() == rc.NodesHash {
 		res.Status = "same"
 		res.Primary = strings.TrimPrefix(set.Main(), nodes.TagPrefix)
 		return res
 	}
 
-	if !dry || measure {
-		if !s.locks.acquire(rc.ID) {
-			res.Status = "busy"
-			return res
-		}
-		defer s.locks.release(rc.ID)
-	}
 	client, ctrl, err := s.connect(rc)
 	if err != nil {
 		res.Status, res.Message = "offline", err.Error()
@@ -366,7 +383,9 @@ func (s *server) syncRouter(rc store.Router, dry, force, measure bool) api.SyncR
 		}
 	case !got.Changed:
 		res.Status = "same"
-		_ = s.st.SetNodesHash(rc.ID, hash)
+		if !dry {
+			_ = s.st.SetNodesHash(rc.ID, hash)
+		}
 	case dry:
 		res.Status = "changes"
 	default:

@@ -15,17 +15,18 @@ import (
 var ErrNotFound = errors.New("роутер не найден")
 
 type Router struct {
-	ID          int
-	Name        string
-	DisplayName string
-	Firmware    string
-	TunnelPort  int
-	SSHUser     string
-	AuthType    string
-	AuthSecret  string
-	HostKey     string
-	SubURL      string
-	NodesHash   string // ноды на роутере
+	ID             int
+	Name           string
+	DisplayName    string
+	Firmware       string
+	TunnelPort     int
+	SSHUser        string
+	AuthType       string
+	AuthSecret     string
+	HostKey        string
+	SubURL         string
+	NodesHash      string // ноды на роутере
+	ResourceRoutes map[string]string
 
 	Owner  string  // номер учётки в панели
 	Access []int64 // telegram id
@@ -91,7 +92,7 @@ func Open(path string) (*Store, error) {
 }
 
 var addedColumns = []string{"display_name", "sub_url", "nodes_hash",
-	"owner", "access", "primary_tag", "speeds", "measured_at", "pinned"}
+	"owner", "access", "primary_tag", "speeds", "measured_at", "pinned", "resource_routes"}
 
 func migrate(db *sql.DB) error {
 	rows, err := db.Query(`PRAGMA table_info(routers)`)
@@ -151,14 +152,14 @@ func (s *Store) Router(id int) (Router, error) {
 
 const routerColumns = `id, name, display_name, firmware, tunnel_port, ssh_user,
 	auth_type, auth_secret, host_key, sub_url, nodes_hash,
-	owner, access, primary_tag, speeds, measured_at, pinned`
+	owner, access, primary_tag, speeds, measured_at, pinned, resource_routes`
 
 func scanRouter(row interface{ Scan(...any) error }) (Router, error) {
 	var r Router
-	var access, speeds, measured, pinned string
+	var access, speeds, measured, pinned, resourceRoutes string
 	err := row.Scan(&r.ID, &r.Name, &r.DisplayName, &r.Firmware, &r.TunnelPort,
 		&r.SSHUser, &r.AuthType, &r.AuthSecret, &r.HostKey, &r.SubURL, &r.NodesHash,
-		&r.Owner, &access, &r.Primary, &speeds, &measured, &pinned)
+		&r.Owner, &access, &r.Primary, &speeds, &measured, &pinned, &resourceRoutes)
 	if err != nil {
 		return r, err
 	}
@@ -169,6 +170,11 @@ func scanRouter(row interface{ Scan(...any) error }) (Router, error) {
 	}
 	if speeds != "" {
 		_ = json.Unmarshal([]byte(speeds), &r.Speeds)
+	}
+	if resourceRoutes != "" {
+		if err := json.Unmarshal([]byte(resourceRoutes), &r.ResourceRoutes); err != nil {
+			return r, fmt.Errorf("привязки ресурсов роутера %d: %w", r.ID, err)
+		}
 	}
 	r.MeasuredAt, _ = time.Parse(time.RFC3339, measured)
 	// "1" от первой версии закрепления
@@ -232,6 +238,15 @@ func (s *Store) SetSubURL(id int, url string) error {
 
 func (s *Store) SetNodesHash(id int, hash string) error {
 	_, err := s.db.Exec(`UPDATE routers SET nodes_hash = ? WHERE id = ?`, hash, id)
+	return err
+}
+
+func (s *Store) SetResourceRoutes(id int, routes map[string]string) error {
+	data, err := json.Marshal(routes)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE routers SET resource_routes = ?, nodes_hash = '' WHERE id = ?`, string(data), id)
 	return err
 }
 

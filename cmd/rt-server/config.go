@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
 	"router-toggle/internal/auth"
+	"router-toggle/internal/router"
 )
 
 // файл с правами 600 вне репозитория
@@ -19,8 +21,10 @@ type Config struct {
 	AdminCode   string `json:"admin_code"`
 	GeositePath string `json:"geosite_path"`
 
-	TemplatesDir string `json:"templates_dir"` // эталоны маршрутизации
-	HostsMark    string `json:"hosts_mark"`    // хосты панели для роутеров
+	TemplatesDir  string   `json:"templates_dir"`  // эталоны маршрутизации
+	HostsMark     string   `json:"hosts_mark"`     // хосты панели для роутеров
+	RouterHosts   []string `json:"router_hosts"`   // обычные ноды без метки
+	ResourceHosts []string `json:"resource_hosts"` // дополнительные хосты только для привязок
 
 	TelegramToken  string `json:"telegram_token"`
 	TelegramChatID string `json:"telegram_chat_id"`
@@ -51,6 +55,21 @@ func LoadConfig(path string) (*Config, []byte, error) {
 	}
 	if c.DBPath == "" {
 		c.DBPath = "/etc/router-toggle/router-toggle.db"
+	}
+	for _, field := range []struct {
+		name  string
+		hosts []string
+	}{
+		{"router_hosts", c.RouterHosts},
+		{"resource_hosts", c.ResourceHosts},
+	} {
+		for i, host := range field.hosts {
+			host = strings.ToLower(strings.TrimSpace(host))
+			if !router.ValidDomain(host) {
+				return nil, nil, fmt.Errorf("%s: некорректный адрес %q", field.name, host)
+			}
+			field.hosts[i] = host
+		}
 	}
 	key, err := hex.DecodeString(c.ServerKey)
 	if err != nil || len(key) < 32 {

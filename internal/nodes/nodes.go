@@ -51,9 +51,10 @@ type Node struct {
 }
 
 type Set struct {
-	Nodes   []Node
-	Skipped []string // не vless reality xhttp
-	Primary string
+	Nodes          []Node
+	Skipped        []string // не vless reality xhttp
+	Primary        string
+	ResourceRoutes []ResourceRoute // nil до первой настройки
 }
 
 // как подписка представляется панели
@@ -290,6 +291,13 @@ func (s Set) Hash() string {
 		h.Write([]byte{'\n'})
 	}
 	h.Write([]byte("main " + s.Main()))
+	if s.ResourceRoutes != nil {
+		h.Write([]byte("\nresources "))
+		for _, route := range s.ResourceRoutes {
+			h.Write([]byte(Compact([]any{route.Resource, route.Host, route.Matchers(), route.Outbound(0)})))
+			h.Write([]byte{'\n'})
+		}
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
