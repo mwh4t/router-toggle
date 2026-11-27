@@ -140,11 +140,18 @@ func TestResourceConfigsWithXray(t *testing.T) {
 	for i := range set.Nodes {
 		set.Nodes[i].PublicKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	}
-	target := set.Nodes[0]
+	targets := make(map[string]nodes.Node, len(set.Nodes))
+	for _, node := range set.Nodes {
+		targets[node.Address] = node
+	}
 	set.ResourceRoutes = nodes.ResolveResourceRoutes(map[string]string{
-		nodes.ChatGPTResource: target.Address, "example.com": "missing.example.org",
-		"my-site.example.org": target.Address,
-	}, map[string]nodes.Node{target.Address: target})
+		nodes.ChatGPTResource: set.Nodes[0].Address,
+		nodes.ClaudeResource:  set.Nodes[1].Address,
+		nodes.GeminiResource:  third.Address,
+		"example.com":         "missing.example.org",
+		"my-site.example.org": set.Nodes[0].Address,
+	}, targets)
+	presetDomains := []string{"claude.ai", "gemini.google.com", "generativelanguage.googleapis.com"}
 	t.Run("keenetic", func(t *testing.T) {
 		routing := routingFixture(`"domain:telegram.org"`, "443")
 		plan, err := (Keenetic{}).PlanNodes(newFakeRunner(map[string]string{
@@ -155,8 +162,15 @@ func TestResourceConfigsWithXray(t *testing.T) {
 		}
 		dir := t.TempDir()
 		for _, ch := range plan.Changes {
-			if ch.Path == keeneticRoutingPath && !strings.Contains(ch.Content, `"selector":["node-kz1"]`) {
-				t.Fatalf("Keenetic не выбрал Казахстан основным")
+			if ch.Path == keeneticRoutingPath {
+				if !strings.Contains(ch.Content, `"selector":["node-kz1"]`) {
+					t.Fatal("Keenetic не выбрал Казахстан основным")
+				}
+				for _, domain := range presetDomains {
+					if !strings.Contains(ch.Content, `"domain:`+domain+`"`) {
+						t.Fatalf("Keenetic: нет маршрута для %s", domain)
+					}
+				}
 			}
 			if err := os.WriteFile(filepath.Join(dir, filepath.Base(ch.Path)), []byte(ch.Content), 0600); err != nil {
 				t.Fatal(err)
@@ -173,6 +187,18 @@ func TestResourceConfigsWithXray(t *testing.T) {
 		}
 		if !strings.Contains(text, `"selector":["node-kz1"]`) {
 			t.Fatal("OpenWrt не выбрал Казахстан основным")
+		}
+		dns, err := openwrtWithResourceDNS("server=/telegram.org/127.0.0.1#5353\n", set.ResourceRoutes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, domain := range presetDomains {
+			if !strings.Contains(text, `"domain:`+domain+`"`) || !strings.Contains(dns, "server=/"+domain+"/") {
+				t.Fatalf("OpenWrt: нет маршрута или FakeDNS для %s", domain)
+			}
+		}
+		if strings.Contains(dns, "server=/google.com/") {
+			t.Fatal("Gemini направил в VPN все домены Google")
 		}
 		file := filepath.Join(t.TempDir(), "config.yaml")
 		if err := os.WriteFile(file, []byte(text), 0600); err != nil {

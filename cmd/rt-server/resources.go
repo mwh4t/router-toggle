@@ -81,7 +81,7 @@ func (s *server) subscription(rc store.Router, link string) (nodes.Set, map[stri
 }
 
 func resourceResponse(set nodes.Set, targets map[string]nodes.Node, hash string) api.ResourceRoutesResponse {
-	var res api.ResourceRoutesResponse
+	res := api.ResourceRoutesResponse{Presets: nodes.ResourcePresets()}
 	for host, node := range targets {
 		res.Hosts = append(res.Hosts, api.ResourceHost{Host: host, Name: node.Name})
 	}
@@ -130,7 +130,7 @@ func (s *server) handleResourceRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Resource = resourceKey(req.Resource)
-		if req.Resource != nodes.ChatGPTResource && !router.ValidDomain(req.Resource) {
+		if !nodes.IsResourcePreset(req.Resource) && !router.ValidDomain(req.Resource) {
 			writeError(w, http.StatusBadRequest, api.ErrDomainInvalid, nil)
 			return
 		}

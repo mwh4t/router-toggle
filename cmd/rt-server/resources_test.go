@@ -23,6 +23,15 @@ func TestResourceTargetsFromSubscription(t *testing.T) {
 	set.ResourceRoutes = nodes.ResolveResourceRoutes(choices, targets)
 	originalHash := set.Hash()
 	response := resourceResponse(set, targets, "")
+	wantPresets := []string{nodes.ChatGPTResource, nodes.ClaudeResource, nodes.GeminiResource}
+	if len(response.Presets) != len(wantPresets) {
+		t.Fatalf("пресеты API: %v", response.Presets)
+	}
+	for i, resource := range wantPresets {
+		if response.Presets[i].Resource != resource || !nodes.IsResourcePreset(resource) {
+			t.Fatalf("неизвестный пресет: %q", response.Presets[i].Resource)
+		}
+	}
 	if response.Bindings[0].Status != "pending" {
 		t.Fatal("сохранённую привязку нельзя выдавать за применённую")
 	}

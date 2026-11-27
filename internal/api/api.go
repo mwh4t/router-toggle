@@ -1,6 +1,10 @@
 package api
 
-import "time"
+import (
+	"time"
+
+	"router-toggle/internal/nodes"
+)
 
 const (
 	Version       = "1"
@@ -102,9 +106,10 @@ type ResourceBinding struct {
 }
 
 type ResourceRoutesResponse struct {
-	Hosts    []ResourceHost    `json:"hosts"`
-	Bindings []ResourceBinding `json:"bindings"`
-	Status   string            `json:"status,omitempty"`
+	Hosts    []ResourceHost         `json:"hosts"`
+	Bindings []ResourceBinding      `json:"bindings"`
+	Presets  []nodes.ResourcePreset `json:"presets"`
+	Status   string                 `json:"status,omitempty"`
 }
 
 type ActionRequest struct {

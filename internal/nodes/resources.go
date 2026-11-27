@@ -8,7 +8,70 @@ import (
 	"strings"
 )
 
-const ChatGPTResource = "chatgpt"
+const (
+	ChatGPTResource = "chatgpt"
+	ClaudeResource  = "claude"
+	GeminiResource  = "gemini"
+)
+
+type ResourcePreset struct {
+	Resource string `json:"resource"`
+	Name     string `json:"name"`
+	matchers []string
+}
+
+var resourcePresets = []ResourcePreset{
+	{
+		Resource: ChatGPTResource,
+		Name:     "ChatGPT / OpenAI",
+		matchers: []string{
+			"domain:chatgpt.com",
+			"domain:openai.com",
+			"domain:oaistatic.com",
+			"domain:oaiusercontent.com",
+			"domain:oaistatsig.com",
+			"full:cdn.openaimerge.com",
+		},
+	},
+	{
+		Resource: ClaudeResource,
+		Name:     "Claude / Anthropic",
+		matchers: []string{
+			"domain:claude.ai",
+			"domain:claude.com",
+			"domain:anthropic.com",
+			"domain:claudeusercontent.com",
+			"domain:claudemcpcontent.com",
+		},
+	},
+	{
+		Resource: GeminiResource,
+		Name:     "Gemini / Google",
+		matchers: []string{
+			"domain:gemini.google.com",
+			"domain:aistudio.google.com",
+			"domain:generativelanguage.googleapis.com",
+			"domain:ai.google.dev",
+		},
+	},
+}
+
+func ResourcePresets() []ResourcePreset {
+	return slices.Clone(resourcePresets)
+}
+
+func resourcePreset(resource string) *ResourcePreset {
+	for i := range resourcePresets {
+		if resourcePresets[i].Resource == resource {
+			return &resourcePresets[i]
+		}
+	}
+	return nil
+}
+
+func IsResourcePreset(resource string) bool {
+	return resourcePreset(resource) != nil
+}
 
 type ResourceRoute struct {
 	Resource string
@@ -25,15 +88,8 @@ func (r ResourceRoute) Tag() string {
 }
 
 func (r ResourceRoute) Matchers() []string {
-	if r.Resource == ChatGPTResource {
-		return []string{
-			"domain:chatgpt.com",
-			"domain:openai.com",
-			"domain:oaistatic.com",
-			"domain:oaiusercontent.com",
-			"domain:oaistatsig.com",
-			"full:cdn.openaimerge.com",
-		}
+	if preset := resourcePreset(r.Resource); preset != nil {
+		return slices.Clone(preset.matchers)
 	}
 	return []string{"domain:" + r.Resource}
 }
