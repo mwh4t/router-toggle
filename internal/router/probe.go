@@ -61,20 +61,22 @@ func probeStart(env string, configs []string, cfg string) []string {
 
 // замер скорости через ноду
 const (
-	speedHost  = "speedtest.tele2.net"
-	speedPath  = "/10MB.zip"
+	speedHost  = "speed.cloudflare.com"
+	speedPath  = "/__down?bytes=10000000"
 	speedLimit = 15
 )
 
 func speedScript(env string, configs []string, cfg string) string {
-	req := fmt.Sprintf(`GET %s HTTP/1.0\r\nHost: %s\r\n\r\n`, speedPath, speedHost)
+	req := fmt.Sprintf(`GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n`, speedPath, speedHost)
 	return strings.Join(append(probeStart(env, configs, cfg),
 		"t0=$(cut -d' ' -f1 /proc/uptime)",
 		"printf "+shq(req)+fmt.Sprintf(" | nc 127.0.0.1 %d > %s 2>/dev/null & N=$!", probePort, probeOut),
 		fmt.Sprintf("(sleep %d; kill $N 2>/dev/null) >/dev/null 2>&1 & W=$!", speedLimit),
 		"wait $N 2>/dev/null; kill $W 2>/dev/null",
 		"t1=$(cut -d' ' -f1 /proc/uptime)",
-		"b=$(wc -c < "+probeOut+" 2>/dev/null)",
+		"code=$(head -1 "+probeOut+" | cut -d' ' -f2)",
+		`b=0; if [ "$code" = 200 ]; then b=$(wc -c < `+probeOut+` 2>/dev/null); fi`,
+
 		"kill $P 2>/dev/null; rm -f "+probeFile+" "+probeOut,
 		`echo "${b:-0} $t0 $t1"`,
 	), "\n")
