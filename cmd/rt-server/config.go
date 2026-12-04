@@ -21,15 +21,24 @@ type Config struct {
 	AdminCode   string `json:"admin_code"`
 	GeositePath string `json:"geosite_path"`
 
-	TemplatesDir  string   `json:"templates_dir"`  // эталоны маршрутизации
-	HostsMark     string   `json:"hosts_mark"`     // хосты панели для роутеров
-	RouterHosts   []string `json:"router_hosts"`   // обычные ноды без метки
-	ResourceHosts []string `json:"resource_hosts"` // дополнительные хосты только для привязок
+	TemplatesDir    string                    `json:"templates_dir"`  // эталоны маршрутизации
+	HostsMark       string                    `json:"hosts_mark"`     // хосты панели для роутеров
+	RouterHosts     []string                  `json:"router_hosts"`   // обычные ноды без метки
+	ResourceHosts   []string                  `json:"resource_hosts"` // дополнительные хосты только для привязок
+	RouterEndpoints map[string]RouterEndpoint `json:"router_endpoints"`
 
 	TelegramToken  string `json:"telegram_token"`
 	TelegramChatID string `json:"telegram_chat_id"`
 	TelegramThread string `json:"telegram_thread_id"`
 	BackupThread   string `json:"backup_thread_id"` // для rt-backup
+}
+
+// RouterEndpoint replaces the dial address while retaining the subscription's
+// node tag and REALITY server name.
+type RouterEndpoint struct {
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	RouterIDs []int  `json:"router_ids,omitempty"`
 }
 
 func LoadConfig(path string) (*Config, []byte, error) {
@@ -69,6 +78,17 @@ func LoadConfig(path string) (*Config, []byte, error) {
 				return nil, nil, fmt.Errorf("%s: некорректный адрес %q", field.name, host)
 			}
 			field.hosts[i] = host
+		}
+	}
+	for source, endpoint := range c.RouterEndpoints {
+		if source != strings.ToLower(source) || !router.ValidDomain(source) || !router.ValidDomain(endpoint.Host) ||
+			endpoint.Port < 1 || endpoint.Port > 65535 {
+			return nil, nil, fmt.Errorf("router_endpoints: некорректный адрес или порт для %q", source)
+		}
+		for _, routerID := range endpoint.RouterIDs {
+			if routerID < 1 {
+				return nil, nil, fmt.Errorf("router_endpoints: некорректный ID роутера для %q", source)
+			}
 		}
 	}
 	key, err := hex.DecodeString(c.ServerKey)

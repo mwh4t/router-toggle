@@ -76,6 +76,40 @@ func TestAdditionalRouterHost(t *testing.T) {
 	}
 }
 
+func TestRelayKeepsNodeTagsAndResourceBindings(t *testing.T) {
+	fi := nodes.Node{
+		Address: "edge-fi.example.org", Port: 8443, ServerName: "edge-fi.example.org",
+		Name: "Финляндия · Роутер", Tag: "node-fi",
+	}
+	se := nodes.Node{
+		Address: "edge-se.example.org", Port: 443, ServerName: "edge-se.example.org",
+		Name: "Швеция · Роутер", Tag: "node-se",
+	}
+	set, targets := subscriptionNodes(nodes.Set{Nodes: []nodes.Node{fi, se}}, "· Роутер", nil, nil)
+	endpoints := map[string]RouterEndpoint{fi.Address: {Host: se.Address, Port: 443, RouterIDs: []int{2}}}
+	applyRouterEndpoints(1, set, targets, endpoints)
+	if set.Nodes[0].Address != fi.Address || set.Nodes[0].Port != fi.Port ||
+		targets[fi.Address].Address != fi.Address {
+		t.Fatal("изменилось прямое подключение роутера вне списка")
+	}
+	applyRouterEndpoints(2, set, targets, endpoints)
+
+	if !slices.Equal(set.Tags(), []string{fi.Tag, se.Tag}) {
+		t.Fatalf("изменились теги нод: %v", set.Tags())
+	}
+	if set.Nodes[0].Address != se.Address || set.Nodes[0].Port != 443 || set.Nodes[0].ServerName != fi.ServerName {
+		t.Fatal("фиксация адреса нарушила TLS-имя или не направила ноду на ретранслятор")
+	}
+	if set.Nodes[1].Address != se.Address || set.Nodes[1].ServerName != se.ServerName || len(targets) != 2 {
+		t.Fatal("поменялся соседний сервер")
+	}
+	routes := nodes.ResolveResourceRoutes(map[string]string{nodes.GeminiResource: fi.Address}, targets)
+	if len(routes) != 1 || routes[0].Host != fi.Address || routes[0].Target == nil ||
+		routes[0].Target.Tag != fi.Tag || routes[0].Target.Address != se.Address {
+		t.Fatal("привязка к прежнему адресу не сохранилась")
+	}
+}
+
 func TestResourceRoutesPersist(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "routers.db")
 	db, err := store.Open(path)

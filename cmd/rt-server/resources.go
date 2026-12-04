@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -66,6 +67,22 @@ func subscriptionNodes(raw nodes.Set, mark string, routerHosts, resourceHosts []
 	return set, targets
 }
 
+func applyRouterEndpoints(routerID int, set nodes.Set, targets map[string]nodes.Node, endpoints map[string]RouterEndpoint) {
+	addressFor := func(node nodes.Node) nodes.Node {
+		endpoint, ok := endpoints[node.Address]
+		if ok && (len(endpoint.RouterIDs) == 0 || slices.Contains(endpoint.RouterIDs, routerID)) {
+			node.Address, node.Port = endpoint.Host, endpoint.Port
+		}
+		return node
+	}
+	for i, node := range set.Nodes {
+		set.Nodes[i] = addressFor(node)
+	}
+	for host, node := range targets {
+		targets[host] = addressFor(node)
+	}
+}
+
 func (s *server) subscription(rc store.Router, link string) (nodes.Set, map[string]nodes.Node, error) {
 	raw, err := nodes.Fetch(link, device(rc))
 	if err != nil {
@@ -75,6 +92,7 @@ func (s *server) subscription(rc store.Router, link string) (nodes.Set, map[stri
 	if len(set.Nodes) == 0 {
 		return set, nil, nodes.ErrNoNodes
 	}
+	applyRouterEndpoints(rc.ID, set, targets, s.cfg.RouterEndpoints)
 	set.Primary = rc.Primary
 	set.ResourceRoutes = nodes.ResolveResourceRoutes(rc.ResourceRoutes, targets)
 	return set, targets, nil
