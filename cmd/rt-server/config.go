@@ -21,10 +21,11 @@ type Config struct {
 	AdminCode   string `json:"admin_code"`
 	GeositePath string `json:"geosite_path"`
 
-	TemplatesDir    string                    `json:"templates_dir"`  // эталоны маршрутизации
-	HostsMark       string                    `json:"hosts_mark"`     // хосты панели для роутеров
-	RouterHosts     []string                  `json:"router_hosts"`   // обычные ноды без метки
-	ResourceHosts   []string                  `json:"resource_hosts"` // дополнительные хосты только для привязок
+	TemplatesDir    string                    `json:"templates_dir"`     // эталоны маршрутизации
+	HostsMark       string                    `json:"hosts_mark"`        // хосты панели для роутеров
+	RouterHosts     []string                  `json:"router_hosts"`      // обычные ноды без метки
+	ResourceHosts   []string                  `json:"resource_hosts"`    // дополнительные хосты только для привязок
+	ManualOnlyHosts []string                  `json:"manual_only_hosts"` // исключены из автоматического выбора
 	RouterEndpoints map[string]RouterEndpoint `json:"router_endpoints"`
 
 	TelegramToken  string `json:"telegram_token"`
@@ -71,6 +72,7 @@ func LoadConfig(path string) (*Config, []byte, error) {
 	}{
 		{"router_hosts", c.RouterHosts},
 		{"resource_hosts", c.ResourceHosts},
+		{"manual_only_hosts", c.ManualOnlyHosts},
 	} {
 		for i, host := range field.hosts {
 			host = strings.ToLower(strings.TrimSpace(host))

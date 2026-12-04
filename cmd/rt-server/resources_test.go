@@ -59,11 +59,11 @@ func TestAdditionalRouterHost(t *testing.T) {
 	if !slices.Equal(set.Tags(), []string{fi.Tag, se.Tag, kz.Tag}) || len(targets) != 4 || set.Main() != fi.Tag {
 		t.Fatalf("ноды: %v, доступные привязки: %d, основная: %s", set.Tags(), len(targets), set.Main())
 	}
-	set.Primary = kz.Tag
+	set.Primary, set.Preferred = kz.Tag, kz.Tag
 	if bal := set.Balancer("proxy"); bal.Selector[0] != kz.Tag || bal.FallbackTag != fi.Tag {
 		t.Fatalf("балансировщик Казахстана: %+v", bal)
 	}
-	if choice := pickPrimary(set, map[string]float64{fi.Tag: 63, se.Tag: 65}, kz.Tag); choice != kz.Tag {
+	if choice := pickPrimary(set, map[string]float64{fi.Tag: 63, se.Tag: 65}); choice != kz.Tag {
 		t.Fatalf("новая приоритетная нода ещё не измерена: %s", choice)
 	}
 	conflicting := kz
@@ -79,11 +79,11 @@ func TestAdditionalRouterHost(t *testing.T) {
 func TestRelayKeepsNodeTagsAndResourceBindings(t *testing.T) {
 	fi := nodes.Node{
 		Address: "edge-fi.example.org", Port: 8443, ServerName: "edge-fi.example.org",
-		Name: "Финляндия · Роутер", Tag: "node-fi",
+		Name: "Финляндия · Роутер", Tag: "node-edge-fi",
 	}
 	se := nodes.Node{
 		Address: "edge-se.example.org", Port: 443, ServerName: "edge-se.example.org",
-		Name: "Швеция · Роутер", Tag: "node-se",
+		Name: "Швеция · Роутер", Tag: "node-edge-se",
 	}
 	set, targets := subscriptionNodes(nodes.Set{Nodes: []nodes.Node{fi, se}}, "· Роутер", nil, nil)
 	endpoints := map[string]RouterEndpoint{fi.Address: {Host: se.Address, Port: 443, RouterIDs: []int{2}}}
@@ -107,6 +107,30 @@ func TestRelayKeepsNodeTagsAndResourceBindings(t *testing.T) {
 	if len(routes) != 1 || routes[0].Host != fi.Address || routes[0].Target == nil ||
 		routes[0].Target.Tag != fi.Tag || routes[0].Target.Address != se.Address {
 		t.Fatal("привязка к прежнему адресу не сохранилась")
+	}
+}
+
+func TestDesktopRelayDoesNotRenumberRouterHost(t *testing.T) {
+	fi := nodes.Node{Address: "edge-fi1.example.org", Name: "Финляндия · Роутер", Port: 8443, Tag: "node-edge-fi1"}
+	se := nodes.Node{Address: "edge-se1.example.org", Name: "Швеция · Роутер", Port: 443, Tag: "node-edge-se1-2"}
+	desktop := nodes.Node{
+		Address: se.Address, Port: 443, Name: "Финляндия · XHTTP",
+		ServerName: "cdn-fi1.example.org", Tag: "node-edge-se1",
+	}
+	raw := nodes.Set{Nodes: []nodes.Node{desktop, fi, se}}
+	set, targets := subscriptionNodes(raw, "· Роутер", nil, nil)
+	if !slices.Equal(set.Tags(), []string{"node-edge-fi1", "node-edge-se1"}) {
+		t.Fatalf("теги роутеров: %v", set.Tags())
+	}
+	target := targets[se.Address]
+	if target.Tag != "node-edge-se1" || target.Name != se.Name {
+		t.Fatalf("привязка к Швеции: %+v", target)
+	}
+	speeds := shortSpeeds(set, map[string]float64{
+		fi.Tag: 21.14, "node-edge-se1": 39.56, "node-edge-se1-2": 75,
+	})
+	if len(speeds) != 2 || speeds["edge-se1"] != 39.6 || speeds["edge-fi1"] != 21.1 {
+		t.Fatalf("замеры роутеров: %v", speeds)
 	}
 }
 

@@ -59,18 +59,18 @@ func TestPickPrimary(t *testing.T) {
 		{15, 15, "node-fi1"},
 	}
 	for _, c := range cases {
-		if got := pickPrimary(set, map[string]float64{"node-fi1": c.fi, "node-se1": c.se}, ""); got != c.want {
+		if got := pickPrimary(set, map[string]float64{"node-fi1": c.fi, "node-se1": c.se}); got != c.want {
 			t.Fatalf("%v: %s", c, got)
 		}
 	}
 	set.Primary = "node-se1"
-	if got := pickPrimary(set, map[string]float64{"node-fi1": 70, "node-se1": 60}, ""); got != "node-se1" {
+	if got := pickPrimary(set, map[string]float64{"node-fi1": 70, "node-se1": 60}); got != "node-se1" {
 		t.Fatal("без запаса основная не меняется", got)
 	}
 }
 
 func TestPickPreferred(t *testing.T) {
-	set := nodes.Set{Nodes: []nodes.Node{{Tag: "node-fi1"}, {Tag: "node-se1"}}}
+	set := nodes.Set{Nodes: []nodes.Node{{Tag: "node-fi1"}, {Tag: "node-se1"}}, Preferred: "node-se1"}
 	cases := []struct {
 		fi, se float64
 		want   string
@@ -81,13 +81,43 @@ func TestPickPreferred(t *testing.T) {
 		{0, 0, "node-se1"},
 	}
 	for _, c := range cases {
-		if got := pickPrimary(set, map[string]float64{"node-fi1": c.fi, "node-se1": c.se}, "node-se1"); got != c.want {
+		if got := pickPrimary(set, map[string]float64{"node-fi1": c.fi, "node-se1": c.se}); got != c.want {
 			t.Fatalf("%v: %s", c, got)
 		}
 	}
 	set.Primary = "node-fi1"
-	if got := pickPrimary(set, map[string]float64{"node-fi1": 60, "node-se1": 50}, "node-se1"); got != "node-se1" {
+	if got := pickPrimary(set, map[string]float64{"node-fi1": 60, "node-se1": 50}); got != "node-se1" {
 		t.Fatal("приоритетная возвращается при следующем замере", got)
+	}
+}
+
+func TestManualOnlyNodeIsNeverAnAutomaticChoiceOrBackup(t *testing.T) {
+	kz := nodes.Node{Tag: "node-kz1", Address: "kz1.example.org", ManualOnly: true}
+	fi := nodes.Node{Tag: "node-edge-fi1"}
+	de := nodes.Node{Tag: "node-de1"}
+	set := nodes.Set{Nodes: []nodes.Node{kz, fi, de}, Primary: kz.Tag}
+	speeds := map[string]float64{kz.Tag: 900, fi.Tag: 25, de.Tag: 49}
+
+	if set.Main() != fi.Tag || set.Backup() != de.Tag || pickPrimary(set, speeds) != de.Tag {
+		t.Fatal("автовыбор должен учитывать только обычные ноды")
+	}
+	if !set.Has(kz.Tag) {
+		t.Fatal("Казахстан должен остаться доступен для выбора")
+	}
+	routes := nodes.ResolveResourceRoutes(map[string]string{nodes.ChatGPTResource: kz.Address}, map[string]nodes.Node{kz.Address: kz})
+	if len(routes) != 1 || routes[0].Target == nil || routes[0].Target.Tag != kz.Tag {
+		t.Fatal("явная маршрутизация ресурса через Казахстан должна сохраниться")
+	}
+
+	set.Preferred = kz.Tag
+	if set.Main() != kz.Tag || set.Backup() != fi.Tag || pickPrimary(set, speeds) != kz.Tag {
+		t.Fatal("ручная установка приоритета не должна пропадать")
+	}
+
+	set.Preferred = ""
+	set.Nodes = []nodes.Node{kz}
+	if set.Main() != "" || set.Backup() != "" || pickPrimary(set, speeds) != "" {
+		t.Fatal("единственная нода для ручного выбора не должна становиться основной автоматически")
 	}
 }
 

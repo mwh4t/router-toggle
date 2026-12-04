@@ -26,11 +26,15 @@ var Ping = PingConfig{
 	Timeout:     "5s",
 }
 
-var ErrNoNodes = errors.New("в подписке нет подходящих нод")
+var (
+	ErrNoNodes    = errors.New("в подписке нет подходящих нод")
+	ErrNoMainNode = errors.New("нет нод для автоматического выбора, выбери основную вручную")
+)
 
 type Node struct {
-	Tag  string
-	Name string
+	Tag        string
+	Name       string
+	ManualOnly bool
 
 	Address string
 	Port    int
@@ -54,6 +58,7 @@ type Set struct {
 	Nodes          []Node
 	Skipped        []string // не vless reality xhttp
 	Primary        string
+	Preferred      string
 	ResourceRoutes []ResourceRoute // nil до первой настройки
 }
 
@@ -125,7 +130,6 @@ func Parse(body []byte) (Set, error) {
 	}
 
 	var set Set
-	used := map[string]int{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -136,18 +140,26 @@ func Parse(body []byte) (Set, error) {
 			set.Skipped = append(set.Skipped, linkName(line))
 			continue
 		}
-		base := TagPrefix + strings.ToLower(strings.SplitN(n.Address, ".", 2)[0])
-		used[base]++
-		n.Tag = base
-		if used[base] > 1 {
-			n.Tag = fmt.Sprintf("%s-%d", base, used[base])
-		}
 		set.Nodes = append(set.Nodes, n)
 	}
 	if len(set.Nodes) == 0 {
 		return set, ErrNoNodes
 	}
+	AssignTags(set.Nodes)
 	return set, nil
+}
+
+// Назначает теги по исходным адресам до подстановки ретрансляторов.
+func AssignTags(items []Node) {
+	used := make(map[string]int)
+	for i := range items {
+		base := TagPrefix + strings.SplitN(items[i].Address, ".", 2)[0]
+		used[base]++
+		items[i].Tag = base
+		if used[base] > 1 {
+			items[i].Tag = fmt.Sprintf("%s-%d", base, used[base])
+		}
+	}
 }
 
 func parseLink(link string) (Node, error) {
@@ -251,16 +263,25 @@ func (s Set) Has(tag string) bool {
 }
 
 func (s Set) Main() string {
-	if s.Has(s.Primary) {
-		return s.Primary
+	var firstAutomatic string
+	for _, n := range s.Nodes {
+		if n.Tag == s.Primary && (!n.ManualOnly || n.Tag == s.Preferred) {
+			return n.Tag
+		}
+		if firstAutomatic == "" && !n.ManualOnly {
+			firstAutomatic = n.Tag
+		}
 	}
-	return s.Nodes[0].Tag
+	if firstAutomatic == "" && s.Has(s.Preferred) {
+		return s.Preferred
+	}
+	return firstAutomatic
 }
 
 func (s Set) Backup() string {
 	main := s.Main()
 	for _, n := range s.Nodes {
-		if n.Tag != main {
+		if n.Tag != main && !n.ManualOnly {
 			return n.Tag
 		}
 	}
@@ -290,7 +311,7 @@ func (s Set) Hash() string {
 		h.Write(b)
 		h.Write([]byte{'\n'})
 	}
-	h.Write([]byte("main " + s.Main()))
+	h.Write([]byte("main " + s.Main() + "\nbackup " + s.Backup()))
 	if s.ResourceRoutes != nil {
 		h.Write([]byte("\nresources "))
 		for _, route := range s.ResourceRoutes {

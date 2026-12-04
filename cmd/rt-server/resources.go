@@ -64,6 +64,15 @@ func subscriptionNodes(raw nodes.Set, mark string, routerHosts, resourceHosts []
 			set.Nodes = append(set.Nodes, node)
 		}
 	}
+	// Профили для телефона могут использовать адрес выбранной ноды через ретранслятор.
+	// Они не должны менять тег, уже установленный на роутере.
+	originalTags := set.Tags()
+	nodes.AssignTags(set.Nodes)
+	for i, node := range set.Nodes {
+		if target, ok := targets[node.Address]; ok && target.Tag == originalTags[i] {
+			targets[node.Address] = node
+		}
+	}
 	return set, targets
 }
 
@@ -92,8 +101,11 @@ func (s *server) subscription(rc store.Router, link string) (nodes.Set, map[stri
 	if len(set.Nodes) == 0 {
 		return set, nil, nodes.ErrNoNodes
 	}
+	for i := range set.Nodes {
+		set.Nodes[i].ManualOnly = slices.Contains(s.cfg.ManualOnlyHosts, set.Nodes[i].Address)
+	}
 	applyRouterEndpoints(rc.ID, set, targets, s.cfg.RouterEndpoints)
-	set.Primary = rc.Primary
+	set.Primary, set.Preferred = rc.Primary, rc.Preferred
 	set.ResourceRoutes = nodes.ResolveResourceRoutes(rc.ResourceRoutes, targets)
 	return set, targets, nil
 }

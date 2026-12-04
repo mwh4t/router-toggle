@@ -43,6 +43,9 @@ func ApplyNodes(r Runner, c Controller, set nodes.Set, dry bool) (NodesResult, e
 	if len(set.Nodes) == 0 {
 		return res, nodes.ErrNoNodes
 	}
+	if set.Main() == "" {
+		return res, nodes.ErrNoMainNode
+	}
 	if res.Before, err = nc.NodeTags(r); err != nil {
 		return res, err
 	}

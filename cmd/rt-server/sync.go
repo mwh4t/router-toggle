@@ -190,13 +190,14 @@ func (e *lowMemError) Error() string {
 }
 
 // смена только при заметном выигрыше
-func pickPrimary(set nodes.Set, speeds map[string]float64, preferred string) string {
+func pickPrimary(set nodes.Set, speeds map[string]float64) string {
 	cur, best := set.Main(), set.Main()
-	for _, tag := range set.Tags() {
-		if speeds[tag] > speeds[best] {
-			best = tag
+	for _, node := range set.Nodes {
+		if !node.ManualOnly && speeds[node.Tag] > speeds[best] {
+			best = node.Tag
 		}
 	}
+	preferred := set.Preferred
 	if set.Has(preferred) {
 		speed, measured := speeds[preferred]
 		if !measured {
@@ -222,13 +223,15 @@ func contains(list []string, v string) bool {
 	return false
 }
 
-func shortSpeeds(speeds map[string]float64) map[string]float64 {
+func shortSpeeds(set nodes.Set, speeds map[string]float64) map[string]float64 {
 	if len(speeds) == 0 {
 		return nil
 	}
 	out := map[string]float64{}
-	for tag, v := range speeds {
-		out[strings.TrimPrefix(tag, nodes.TagPrefix)] = float64(int(v*10+0.5)) / 10
+	for _, node := range set.Nodes {
+		if v, ok := speeds[node.Tag]; ok {
+			out[strings.TrimPrefix(node.Tag, nodes.TagPrefix)] = float64(int(v*10+0.5)) / 10
+		}
 	}
 	return out
 }
@@ -320,7 +323,7 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 		res.Tags = append(res.Tags, strings.TrimPrefix(tag, nodes.TagPrefix))
 	}
 	res.Preferred = strings.TrimPrefix(rc.Preferred, nodes.TagPrefix)
-	res.Speeds = shortSpeeds(rc.Speeds)
+	res.Speeds = shortSpeeds(set, rc.Speeds)
 	if !force && !measure && set.Hash() == rc.NodesHash {
 		res.Status = "same"
 		res.Primary = strings.TrimPrefix(set.Main(), nodes.TagPrefix)
@@ -348,8 +351,8 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 			res.Message = "замер не удался: " + err.Error()
 		case len(speeds) > 1:
 			_ = s.st.SetSpeeds(rc.ID, speeds)
-			res.Speeds = shortSpeeds(speeds)
-			best := pickPrimary(set, speeds, rc.Preferred)
+			res.Speeds = shortSpeeds(set, speeds)
+			best := pickPrimary(set, speeds)
 			if best != set.Main() {
 				res.Switched = true
 				set.Primary = best

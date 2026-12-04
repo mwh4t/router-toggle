@@ -6,6 +6,7 @@
   "hosts_mark": "· Роутер",
   "router_hosts": [],
   "resource_hosts": [],
+  "manual_only_hosts": [],
   "server_key": "openssl rand -hex 32",
   "admin_code": "от 16 символов из A-Z без I и O и цифр 2-9",
   "telegram_token": "токен админского бота",
