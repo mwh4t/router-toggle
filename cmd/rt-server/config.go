@@ -27,6 +27,7 @@ type Config struct {
 	ResourceHosts   []string                  `json:"resource_hosts"`    // дополнительные хосты только для привязок
 	ManualOnlyHosts []string                  `json:"manual_only_hosts"` // исключены из автоматического выбора
 	RouterEndpoints map[string]RouterEndpoint `json:"router_endpoints"`
+	Enrollment      *enrollmentConfig         `json:"enrollment,omitempty"`
 
 	TelegramToken  string `json:"telegram_token"`
 	TelegramChatID string `json:"telegram_chat_id"`

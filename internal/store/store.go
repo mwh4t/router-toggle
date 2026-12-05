@@ -24,6 +24,7 @@ type Router struct {
 	AuthType       string
 	AuthSecret     string
 	HostKey        string
+	TunnelKey      string // public key of a self-enrolled router
 	SubURL         string
 	NodesHash      string // ноды на роутере
 	ResourceRoutes map[string]string
@@ -92,7 +93,7 @@ func Open(path string) (*Store, error) {
 }
 
 var addedColumns = []string{"display_name", "sub_url", "nodes_hash",
-	"owner", "access", "primary_tag", "speeds", "measured_at", "pinned", "resource_routes"}
+	"owner", "access", "primary_tag", "speeds", "measured_at", "pinned", "resource_routes", "tunnel_key"}
 
 func migrate(db *sql.DB) error {
 	rows, err := db.Query(`PRAGMA table_info(routers)`)
@@ -151,14 +152,14 @@ func (s *Store) Router(id int) (Router, error) {
 }
 
 const routerColumns = `id, name, display_name, firmware, tunnel_port, ssh_user,
-	auth_type, auth_secret, host_key, sub_url, nodes_hash,
+	auth_type, auth_secret, host_key, tunnel_key, sub_url, nodes_hash,
 	owner, access, primary_tag, speeds, measured_at, pinned, resource_routes`
 
 func scanRouter(row interface{ Scan(...any) error }) (Router, error) {
 	var r Router
 	var access, speeds, measured, pinned, resourceRoutes string
 	err := row.Scan(&r.ID, &r.Name, &r.DisplayName, &r.Firmware, &r.TunnelPort,
-		&r.SSHUser, &r.AuthType, &r.AuthSecret, &r.HostKey, &r.SubURL, &r.NodesHash,
+		&r.SSHUser, &r.AuthType, &r.AuthSecret, &r.HostKey, &r.TunnelKey, &r.SubURL, &r.NodesHash,
 		&r.Owner, &access, &r.Primary, &speeds, &measured, &pinned, &resourceRoutes)
 	if err != nil {
 		return r, err
@@ -252,10 +253,11 @@ func (s *Store) SetResourceRoutes(id int, routes map[string]string) error {
 
 func (s *Store) AddRouter(r Router) (int, error) {
 	res, err := s.db.Exec(`INSERT INTO routers
-		(name, display_name, firmware, tunnel_port, ssh_user, auth_type, auth_secret, host_key, added_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(name, display_name, firmware, tunnel_port, ssh_user, auth_type, auth_secret, host_key,
+		added_at, tunnel_key, owner, sub_url, nodes_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Name, r.DisplayName, r.Firmware, r.TunnelPort, r.SSHUser,
-		r.AuthType, r.AuthSecret, r.HostKey, now())
+		r.AuthType, r.AuthSecret, r.HostKey, now(), r.TunnelKey, r.Owner, r.SubURL, r.NodesHash)
 	if err != nil {
 		return 0, err
 	}

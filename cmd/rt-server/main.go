@@ -33,6 +33,7 @@ type server struct {
 	tg      *notify.Telegram
 	reboots *cooldown
 	geo     *geosite.Index
+	enroll  *enrollments
 }
 
 type actor struct {
@@ -81,6 +82,13 @@ func main() {
 		reboots: newCooldown(10 * time.Minute),
 		geo:     geosite.NewIndex(),
 	}
+	if cfg.Enrollment != nil {
+		s.enroll, err = newEnrollments(*cfg.Enrollment, st)
+		if err != nil {
+			log.Fatalf("подключение новых роутеров: %v", err)
+		}
+		go s.enroll.cleanupLoop()
+	}
 	go s.loadGeosite()
 	go s.refreshLoop()
 	go s.syncLoop()
@@ -110,6 +118,8 @@ func main() {
 	mux.HandleFunc("/v1/sync", s.handleSync)
 	mux.HandleFunc("/v1/routers/owner", s.handleRouterOwner)
 	mux.HandleFunc("/v1/routers/primary", s.handleRouterPrimary)
+	mux.HandleFunc("/v1/enrollment/authorize", s.handleEnrollmentAuthorize)
+	mux.HandleFunc("/v1/enrollment/finish", s.handleEnrollmentFinish)
 
 	routers, err := st.Routers()
 	if err != nil {
