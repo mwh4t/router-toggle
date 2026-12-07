@@ -167,3 +167,40 @@ func TestResourceRoutesPersist(t *testing.T) {
 		t.Fatalf("после повторного запуска: %v %v", got.ResourceRoutes, err)
 	}
 }
+
+func TestResolveResourceRoutesUsesV2flyExpander(t *testing.T) {
+	kz := nodes.Node{Address: "kz.example.org", Name: "Казахстан · XHTTP", Tag: "node-kz"}
+	targets := map[string]nodes.Node{kz.Address: kz}
+	called := []string{}
+	routes := nodes.ResolveResourceRoutesWith(
+		map[string]string{
+			nodes.ChatGPTResource: kz.Address,
+			nodes.ClaudeResource:  kz.Address,
+			nodes.GeminiResource:  kz.Address,
+			"category:roblox":     kz.Address,
+		},
+		targets,
+		func(category string) []string {
+			called = append(called, category)
+			return map[string][]string{
+				"openai":        {"domain:chatgpt.com", "domain:openai.com", "full:openaicom.imgix.net"},
+				"anthropic":     {"domain:claude.ai", "domain:anthropic.com"},
+				"google-gemini": {"domain:gemini.google.com", "domain:deepmind.google"},
+				"roblox":        {"domain:roblox.com", "domain:rbxcdn.com"},
+			}[category]
+		},
+	)
+	if len(called) != 4 {
+		t.Fatalf("ожидали 4 категории, получили %v", called)
+	}
+	byRes := map[string]nodes.ResourceRoute{}
+	for _, r := range routes {
+		byRes[r.Resource] = r
+	}
+	if !slices.Contains(byRes[nodes.GeminiResource].Matchers(), "domain:deepmind.google") {
+		t.Fatalf("Gemini должен брать домены из google-gemini: %v", byRes[nodes.GeminiResource].Matchers())
+	}
+	if !slices.Contains(byRes["category:roblox"].Matchers(), "domain:rbxcdn.com") {
+		t.Fatalf("category:roblox должен раскрываться через v2fly: %v", byRes["category:roblox"].Matchers())
+	}
+}

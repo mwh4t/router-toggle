@@ -76,3 +76,26 @@ func TestSearchByDomainInside(t *testing.T) {
 		t.Fatalf("получил %+v", m)
 	}
 }
+
+func TestExpandXrayAndAliases(t *testing.T) {
+	x := sample()
+	x.sets["openai"] = []Rule{
+		{Type: TypeDomain, Value: "chatgpt.com"},
+		{Type: TypeFull, Value: "cdn.openaimerge.com"},
+		{Type: TypePlain, Value: "openai"},
+		{Type: TypeRegex, Value: `^chatgpt.*\.azure\.com$`},
+	}
+	x.sets["google-gemini"] = []Rule{{Type: TypeDomain, Value: "gemini.google.com"}}
+	got := x.ExpandXray("openai")
+	if len(got) != 4 {
+		t.Fatalf("ExpandXray=%v", got)
+	}
+	m := x.Search("chatgpt", 10)
+	if len(m) == 0 || m[0].Name != "openai" {
+		t.Fatalf("alias search chatgpt: %+v", m)
+	}
+	m = x.Search("gemini", 10)
+	if len(m) == 0 || m[0].Name != "google-gemini" {
+		t.Fatalf("alias search gemini: %+v", m)
+	}
+}

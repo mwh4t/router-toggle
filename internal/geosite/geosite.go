@@ -124,6 +124,42 @@ func (x *Index) Expand(name string) (domains []string, skipped int) {
 	return domains, skipped
 }
 
+// полные правила для xray-core (domain/full/keyword/regexp)
+func (x *Index) ExpandXray(name string) []string {
+	x.mu.RLock()
+	defer x.mu.RUnlock()
+	prefixes := map[int]string{
+		TypePlain:  "keyword:",
+		TypeRegex:  "regexp:",
+		TypeDomain: "domain:",
+		TypeFull:   "full:",
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, r := range x.sets[strings.ToLower(name)] {
+		prefix, ok := prefixes[r.Type]
+		if !ok || r.Value == "" {
+			continue
+		}
+		entry := prefix + r.Value
+		if !seen[entry] {
+			seen[entry] = true
+			out = append(out, entry)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+var searchAliases = map[string]string{
+	"chatgpt":  "openai",
+	"gpt":      "openai",
+	"claude":   "anthropic",
+	"gemini":   "google-gemini",
+	"deepmind": "google-gemini",
+	"tg":       "telegram",
+}
+
 // точное совпадение первым, потом вхождения
 func (x *Index) Search(query string, limit int) []Match {
 	q := strings.ToLower(strings.TrimSpace(query))
@@ -134,8 +170,14 @@ func (x *Index) Search(query string, limit int) []Match {
 	defer x.mu.RUnlock()
 
 	var exact, prefix, contains []Match
+	alias := searchAliases[q]
+	if alias != "" && !Hidden(alias) {
+		if rules, ok := x.sets[alias]; ok {
+			exact = append(exact, Match{Name: alias, Size: len(rules)})
+		}
+	}
 	for name, rules := range x.sets {
-		if Hidden(name) {
+		if Hidden(name) || name == alias {
 			continue
 		}
 		m := Match{Name: name, Size: len(rules)}

@@ -44,7 +44,7 @@ func keeneticResourceRules(current, base string, routes []nodes.ResourceRoute) (
 	}
 	var rules []string
 	for _, route := range routes {
-		if route.Host != "" {
+		if route.Host != "" && len(route.Matchers()) > 0 {
 			rules = append(rules, resourceRule(route, "redirect", "tproxy"))
 		}
 	}
@@ -149,7 +149,7 @@ func openwrtResourceRules(lines []string, routes []nodes.ResourceRoute) ([]strin
 	}
 	var rules []string
 	for _, route := range routes {
-		if route.Host != "" {
+		if route.Host != "" && len(route.Matchers()) > 0 {
 			rules = append(rules, strings.Repeat(" ", indent)+"- "+resourceRule(route, "all-in"))
 		}
 	}
@@ -234,7 +234,10 @@ func openwrtWithResourceDNS(text string, routes []nodes.ResourceRoute) (string, 
 			continue
 		}
 		for _, raw := range route.Matchers() {
-			_, domain, _ := strings.Cut(raw, ":")
+			kind, domain, ok := strings.Cut(raw, ":")
+			if !ok || (kind != "domain" && kind != "full") || !ValidDomain(domain) {
+				continue
+			}
 			if !contains(domains, domain) {
 				domains = append(domains, domain)
 			}

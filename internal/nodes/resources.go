@@ -9,14 +9,16 @@ import (
 )
 
 const (
-	ChatGPTResource = "chatgpt"
-	ClaudeResource  = "claude"
-	GeminiResource  = "gemini"
+	ChatGPTResource        = "chatgpt"
+	ClaudeResource         = "claude"
+	GeminiResource         = "gemini"
+	ResourceCategoryPrefix = "category:"
 )
 
 type ResourcePreset struct {
 	Resource string `json:"resource"`
 	Name     string `json:"name"`
+	Category string `json:"-"`
 	matchers []string
 }
 
@@ -24,6 +26,7 @@ var resourcePresets = []ResourcePreset{
 	{
 		Resource: ChatGPTResource,
 		Name:     "ChatGPT / OpenAI",
+		Category: "openai",
 		matchers: []string{
 			"domain:chatgpt.com",
 			"domain:openai.com",
@@ -36,6 +39,7 @@ var resourcePresets = []ResourcePreset{
 	{
 		Resource: ClaudeResource,
 		Name:     "Claude / Anthropic",
+		Category: "anthropic",
 		matchers: []string{
 			"domain:claude.ai",
 			"domain:claude.com",
@@ -47,6 +51,7 @@ var resourcePresets = []ResourcePreset{
 	{
 		Resource: GeminiResource,
 		Name:     "Gemini / Google",
+		Category: "google-gemini",
 		matchers: []string{
 			"domain:gemini.google.com",
 			"domain:aistudio.google.com",
@@ -54,6 +59,14 @@ var resourcePresets = []ResourcePreset{
 			"domain:ai.google.dev",
 		},
 	},
+}
+
+func ResourceCategory(resource string) (string, bool) {
+	if !strings.HasPrefix(resource, ResourceCategoryPrefix) {
+		return "", false
+	}
+	name := strings.TrimPrefix(resource, ResourceCategoryPrefix)
+	return name, name != ""
 }
 
 func ResourcePresets() []ResourcePreset {
@@ -77,6 +90,7 @@ type ResourceRoute struct {
 	Resource string
 	Host     string
 	Target   *Node
+	matchers []string
 }
 
 func (r ResourceRoute) Tag() string {
@@ -88,8 +102,14 @@ func (r ResourceRoute) Tag() string {
 }
 
 func (r ResourceRoute) Matchers() []string {
+	if len(r.matchers) > 0 {
+		return slices.Clone(r.matchers)
+	}
 	if preset := resourcePreset(r.Resource); preset != nil {
 		return slices.Clone(preset.matchers)
+	}
+	if _, ok := ResourceCategory(r.Resource); ok {
+		return nil
 	}
 	return []string{"domain:" + r.Resource}
 }
@@ -104,6 +124,14 @@ func (r ResourceRoute) Outbound(mark int) any {
 }
 
 func ResolveResourceRoutes(bindings map[string]string, targets map[string]Node) []ResourceRoute {
+	return ResolveResourceRoutesWith(bindings, targets, nil)
+}
+
+func ResolveResourceRoutesWith(
+	bindings map[string]string,
+	targets map[string]Node,
+	expand func(category string) []string,
+) []ResourceRoute {
 	if bindings == nil {
 		return nil
 	}
@@ -112,6 +140,13 @@ func ResolveResourceRoutes(bindings map[string]string, targets map[string]Node) 
 		route := ResourceRoute{Resource: resource, Host: host}
 		if target, ok := targets[host]; ok {
 			route.Target = &target
+		}
+		if expand != nil {
+			if preset := resourcePreset(resource); preset != nil && preset.Category != "" {
+				route.matchers = expand(preset.Category)
+			} else if cat, ok := ResourceCategory(resource); ok {
+				route.matchers = expand(cat)
+			}
 		}
 		routes = append(routes, route)
 	}

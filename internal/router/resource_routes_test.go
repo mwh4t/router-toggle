@@ -126,6 +126,47 @@ func TestOpenWrtResourceRoutes(t *testing.T) {
 	}
 }
 
+func TestOpenWrtResourceDNSFiltersRegexAndKeyword(t *testing.T) {
+	set := nodeSet(t, nodesSub)
+	target := set.Nodes[0]
+	routes := nodes.ResolveResourceRoutesWith(
+		map[string]string{nodes.ChatGPTResource: target.Address, "category:roblox": target.Address},
+		map[string]nodes.Node{target.Address: target},
+		func(category string) []string {
+			if category == "openai" {
+				return []string{
+					"domain:chatgpt.com",
+					"full:cdn.openaimerge.com",
+					"keyword:openai",
+					`regexp:^chatgpt-async-webps-prod-\S+\.webpubsub\.azure\.com$`,
+				}
+			}
+			if category == "roblox" {
+				return []string{"domain:roblox.com", "domain:rbxcdn.com"}
+			}
+			return nil
+		},
+	)
+	dns, err := openwrtWithResourceDNS("server=/telegram.org/127.0.0.1#5353\n", routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"server=/chatgpt.com/", "server=/cdn.openaimerge.com/", "server=/roblox.com/", "server=/rbxcdn.com/"} {
+		if !strings.Contains(dns, want) {
+			t.Fatalf("в dnsmasq не хватает %s:\n%s", want, dns)
+		}
+	}
+	for _, bad := range []string{"keyword:", "regexp:", "webpubsub"} {
+		if strings.Contains(dns, bad) {
+			t.Fatalf("в dnsmasq попало не-доменное правило %q:\n%s", bad, dns)
+		}
+	}
+	xrayRule := resourceRule(routes[0], "all-in")
+	if !strings.Contains(xrayRule, `"domain:chatgpt.com"`) && !strings.Contains(xrayRule, `"domain:roblox.com"`) {
+		t.Fatalf("xray правило: %s", xrayRule)
+	}
+}
+
 func TestResourceConfigsWithXray(t *testing.T) {
 	binary := os.Getenv("XRAY_TEST_BINARY")
 	if binary == "" {

@@ -270,16 +270,23 @@ func (s *server) refreshDomains() {
 	var failed []string
 	updated := 0
 	for _, rc := range routers {
-		if rc.Firmware != router.FirmwareOpenWrt {
-			continue
+		if rc.Firmware == router.FirmwareOpenWrt {
+			changed, err := s.refreshRouter(rc)
+			if err != nil {
+				failed = append(failed, fmt.Sprintf("%s: %v", rc.Name, err))
+				continue
+			}
+			if changed {
+				updated++
+			}
 		}
-		changed, err := s.refreshRouter(rc)
-		if err != nil {
-			failed = append(failed, fmt.Sprintf("%s: %v", rc.Name, err))
-			continue
-		}
-		if changed {
-			updated++
+		if len(rc.ResourceRoutes) > 0 {
+			res := s.syncRouter(rc, false, false, false)
+			if res.Status == "error" || res.Status == "offline" {
+				failed = append(failed, fmt.Sprintf("%s: %s", rc.Name, res.Message))
+			} else if res.Status == "ok" {
+				updated++
+			}
 		}
 	}
 
