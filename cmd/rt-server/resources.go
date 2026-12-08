@@ -106,7 +106,7 @@ func (s *server) subscription(rc store.Router, link string) (nodes.Set, map[stri
 	}
 	applyRouterEndpoints(rc.ID, set, targets, s.cfg.RouterEndpoints)
 	set.Primary, set.Preferred = rc.Primary, rc.Preferred
-	set.ResourceRoutes = nodes.ResolveResourceRoutes(rc.ResourceRoutes, targets)
+	set.ResourceRoutes = nodes.ResolveResourceRoutesWith(rc.ResourceRoutes, targets, s.geo.ExpandXray)
 	return set, targets, nil
 }
 
@@ -159,10 +159,25 @@ func (s *server) handleResourceRoutes(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
 			return
 		}
-		req.Resource = resourceKey(req.Resource)
-		if !nodes.IsResourcePreset(req.Resource) && !router.ValidDomain(req.Resource) {
-			writeError(w, http.StatusBadRequest, api.ErrDomainInvalid, nil)
-			return
+		rawResource := strings.ToLower(strings.TrimSpace(req.Resource))
+		if cat, isCat := nodes.ResourceCategory(rawResource); isCat {
+			if !router.ValidCategory(cat) || !s.geo.Has(cat) {
+				writeError(w, http.StatusBadRequest, api.ErrDomainInvalid, nil)
+				return
+			}
+			if rc.Firmware == router.FirmwareOpenWrt && !a.admin {
+				if domains, _ := s.geo.Expand(cat); len(domains) > openwrtCategoryLimit {
+					writeError(w, http.StatusBadRequest, api.ErrCategoryTooBig, nil)
+					return
+				}
+			}
+			req.Resource = nodes.ResourceCategoryPrefix + cat
+		} else {
+			req.Resource = resourceKey(req.Resource)
+			if !nodes.IsResourcePreset(req.Resource) && !router.ValidDomain(req.Resource) {
+				writeError(w, http.StatusBadRequest, api.ErrDomainInvalid, nil)
+				return
+			}
 		}
 	}
 
@@ -207,7 +222,7 @@ func (s *server) handleResourceRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	set.ResourceRoutes = nodes.ResolveResourceRoutes(next, targets)
+	set.ResourceRoutes = nodes.ResolveResourceRoutesWith(next, targets, s.geo.ExpandXray)
 	hash, err := s.applyResourceRoutes(rc, a, set, req.Resource, host)
 	res := resourceResponse(set, targets, hash)
 	res.Status = "applied"
