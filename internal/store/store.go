@@ -276,6 +276,18 @@ func (s *Store) SetDisplayName(id int, name string) error {
 	return nil
 }
 
+func (s *Store) DeleteRouter(id int) error {
+	res, err := s.db.Exec(`DELETE FROM routers WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	_, _ = s.db.Exec(`DELETE FROM state_cache WHERE router_id = ?`, id)
+	return nil
+}
+
 func (s *Store) CachePut(routerID int, op string, value bool) error {
 	_, err := s.db.Exec(`INSERT INTO state_cache (router_id, op, value, checked_at)
 		VALUES (?, ?, ?, ?)

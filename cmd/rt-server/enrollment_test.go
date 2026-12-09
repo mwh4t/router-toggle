@@ -146,3 +146,82 @@ func TestEnrollmentPersistsRouterAcrossRestart(t *testing.T) {
 		t.Fatalf("registered key not restored: %s %v", data, err)
 	}
 }
+
+func TestEnrollmentRevokeScopedToRouterAndOwner(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "routers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	keyA := publicTestKey(t)
+	keyB := publicTestKey(t)
+	idA, err := st.AddRouter(store.Router{
+		Name: "router-a", Firmware: "openwrt", TunnelPort: 23601,
+		SSHUser: "root", AuthType: "key", AuthSecret: "fixture", HostKey: publicTestKey(t),
+		TunnelKey: keyA, Owner: "17", SubURL: "https://a.example.org", NodesHash: "h1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idB, err := st.AddRouter(store.Router{
+		Name: "router-b", Firmware: "keenetic", TunnelPort: 23602,
+		SSHUser: "root", AuthType: "key", AuthSecret: "fixture", HostKey: publicTestKey(t),
+		TunnelKey: keyB, Owner: "18", SubURL: "https://b.example.org", NodesHash: "h2",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysPath := filepath.Join(dir, "authorized_keys")
+	enroll, err := newEnrollments(enrollmentConfig{
+		Host: "router.example.org", Port: 4444, User: "megafort-tunnel",
+		HostKey: publicTestKey(t), AuthorizedKeys: keysPath, FirstPort: 23600, LastPort: 23620,
+	}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const adminCode = "ABCDEFGHJKLMNPQRST"
+	s := &server{cfg: &Config{AdminCode: adminCode}, enroll: enroll, st: st, limiter: auth.NewLimiter()}
+	postRevoke := func(owner string, routerID, port int) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(enrollmentRequest{Owner: owner, Code: adminCode, RouterID: routerID, Port: port})
+		req := httptest.NewRequest(http.MethodPost, "/v1/enrollment/revoke", strings.NewReader(string(body)))
+		req.Header.Set("X-Client-Version", "1")
+		out := httptest.NewRecorder()
+		s.handleEnrollmentRevoke(out, req)
+		return out
+	}
+
+	if wrong := postRevoke("18", idA, 0); wrong.Code != http.StatusNotFound {
+		t.Fatalf("wrong owner revoke status = %d: %s", wrong.Code, wrong.Body)
+	}
+	if _, err := st.Router(idA); err != nil {
+		t.Fatalf("router A should remain after wrong owner attempt: %v", err)
+	}
+
+	ok := postRevoke("17", idA, 0)
+	if ok.Code != http.StatusOK {
+		t.Fatalf("owner revoke status = %d: %s", ok.Code, ok.Body)
+	}
+	var resp struct {
+		OK          bool `json:"ok"`
+		RevokedPort int  `json:"revoked_port"`
+		RouterID    int  `json:"router_id"`
+	}
+	if err := json.Unmarshal(ok.Body.Bytes(), &resp); err != nil || !resp.OK || resp.RevokedPort != 23601 || resp.RouterID != idA {
+		t.Fatalf("unexpected revoke response: %s %v", ok.Body, err)
+	}
+	if _, err := st.Router(idA); err != store.ErrNotFound {
+		t.Fatalf("router A still present: %v", err)
+	}
+	if _, err := st.Router(idB); err != nil {
+		t.Fatalf("router B missing after router A revoke: %v", err)
+	}
+	data, err := os.ReadFile(keysPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), keyA) || !strings.Contains(string(data), keyB) {
+		t.Fatalf("authorized_keys mismatch after revoke: %s", data)
+	}
+}

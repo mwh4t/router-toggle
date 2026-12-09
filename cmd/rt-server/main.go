@@ -120,6 +120,7 @@ func main() {
 	mux.HandleFunc("/v1/routers/primary", s.handleRouterPrimary)
 	mux.HandleFunc("/v1/enrollment/authorize", s.handleEnrollmentAuthorize)
 	mux.HandleFunc("/v1/enrollment/finish", s.handleEnrollmentFinish)
+	mux.HandleFunc("/v1/enrollment/revoke", s.handleEnrollmentRevoke)
 
 	routers, err := st.Routers()
 	if err != nil {

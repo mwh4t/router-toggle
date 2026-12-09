@@ -4,6 +4,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -46,6 +47,7 @@ type enrollmentRequest struct {
 	HostKey   string `json:"host_key"`
 	Limit     int    `json:"limit"`
 	Port      int    `json:"port"`
+	RouterID  int    `json:"router_id"`
 	URL       string `json:"url"`
 }
 
@@ -389,4 +391,63 @@ func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) 
 	}
 	e.st.Log(rc.ID, "owner", "enroll", true, "ok", rc.Firmware)
 	writeJSON(w, http.StatusOK, map[string]any{"router": routerInfo(rc, actor{admin: true}), "created": true})
+}
+
+func (s *server) handleEnrollmentRevoke(w http.ResponseWriter, r *http.Request) {
+	var req enrollmentRequest
+	if !s.decodeLimit(w, r, &req, 8192) || !s.adminOnly(w, r, req.Code) {
+		return
+	}
+	if s.enroll == nil {
+		enrollmentError(w, http.StatusServiceUnavailable, "pairing_unavailable")
+		return
+	}
+	if !panelIDRe.MatchString(req.Owner) || (req.RouterID <= 0 && req.Port <= 0) {
+		enrollmentError(w, http.StatusBadRequest, "pairing_invalid")
+		return
+	}
+	e := s.enroll
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.expire(time.Now())
+	routers, err := e.st.Routers()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	var target store.Router
+	found := false
+	for _, rc := range routers {
+		if req.RouterID > 0 && rc.ID == req.RouterID {
+			target, found = rc, true
+			break
+		}
+		if req.RouterID <= 0 && req.Port > 0 && rc.TunnelPort == req.Port {
+			target, found = rc, true
+			break
+		}
+	}
+	if !found || target.Owner != req.Owner {
+		enrollmentError(w, http.StatusNotFound, "pairing_not_found")
+		return
+	}
+	delete(e.pending, target.TunnelPort)
+	if err := e.st.DeleteRouter(target.ID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			enrollmentError(w, http.StatusNotFound, "pairing_not_found")
+			return
+		}
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	if err := e.writeKeys(time.Now()); err != nil {
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	e.st.Log(target.ID, "owner", "revoke", false, "ok", strconv.Itoa(target.TunnelPort))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"revoked_port": target.TunnelPort,
+		"router_id":    target.ID,
+	})
 }
