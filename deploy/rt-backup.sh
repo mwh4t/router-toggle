@@ -16,14 +16,16 @@ sqlite3 /etc/router-toggle/router-toggle.db ".backup '$WORK/db/router-toggle.sql
 
 ARCHIVE="$WORK/rt-backup-$STAMP.tar.gz"
 cd /
+TARGETS="etc/router-toggle etc/systemd/system/rt-server.service etc/ssh/sshd_config"
+for p in etc/ssh/sshd_config.d etc/ssh/megafort-router-keys home/tunnel/.ssh; do
+	[ -e "/$p" ] && TARGETS="$TARGETS $p"
+done
+# shellcheck disable=SC2086
 tar -czf "$ARCHIVE" \
 	--exclude='venv' --exclude='.venv' --exclude='__pycache__' \
 	--exclude='*.db' --exclude='*.db-*' --exclude='dlc.dat*' \
-	etc/router-toggle \
-	etc/systemd/system/rt-server.service \
-	etc/ssh/sshd_config \
+	$TARGETS \
 	etc/ssh/ssh_host_* \
-	home/tunnel/.ssh \
 	-C "$WORK" db
 openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass file:"$PASS" -in "$ARCHIVE" -out "$ARCHIVE.enc"
 

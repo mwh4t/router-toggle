@@ -225,3 +225,58 @@ func TestEnrollmentRevokeScopedToRouterAndOwner(t *testing.T) {
 		t.Fatalf("authorized_keys mismatch after revoke: %s", data)
 	}
 }
+
+func TestEnrollmentRevokeRejectsLegacyRouterAndExpireSignalsChange(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "routers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	legacyID, err := st.AddRouter(store.Router{
+		Name: "legacy-router", Firmware: "openwrt", TunnelPort: 22001,
+		SSHUser: "root", AuthType: "key", AuthSecret: "fixture", HostKey: publicTestKey(t),
+		Owner: "17",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysPath := filepath.Join(dir, "authorized_keys")
+	enroll, err := newEnrollments(enrollmentConfig{
+		Host: "router.example.org", Port: 4444, User: "megafort-tunnel",
+		HostKey: publicTestKey(t), AuthorizedKeys: keysPath, FirstPort: 23600, LastPort: 23620,
+	}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const adminCode = "ABCDEFGHJKLMNPQRST"
+	s := &server{cfg: &Config{AdminCode: adminCode}, enroll: enroll, st: st, limiter: auth.NewLimiter()}
+
+	rcLegacy, _ := st.Router(legacyID)
+	if routerInfo(rcLegacy, actor{admin: true}).SelfEnrolled {
+		t.Fatalf("expected legacy router SelfEnrolled=false")
+	}
+
+	body, _ := json.Marshal(enrollmentRequest{Owner: "17", Code: adminCode, RouterID: legacyID})
+	req := httptest.NewRequest(http.MethodPost, "/v1/enrollment/revoke", strings.NewReader(string(body)))
+	req.Header.Set("X-Client-Version", "1")
+	out := httptest.NewRecorder()
+	s.handleEnrollmentRevoke(out, req)
+	if out.Code != http.StatusConflict {
+		t.Fatalf("legacy revoke status = %d: %s", out.Code, out.Body)
+	}
+	if _, err := st.Router(legacyID); err != nil {
+		t.Fatalf("legacy router should remain after refused revoke: %v", err)
+	}
+
+	if enroll.expire(time.Now()) {
+		t.Fatalf("expected expire()=false on empty pending")
+	}
+	enroll.pending[23605] = pendingRouter{
+		router:    store.Router{TunnelPort: 23605, Owner: "17"},
+		expiresAt: time.Now().Add(-time.Second),
+	}
+	if !enroll.expire(time.Now()) {
+		t.Fatalf("expected expire()=true when lease expires")
+	}
+}

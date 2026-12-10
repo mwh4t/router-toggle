@@ -10,11 +10,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -55,6 +57,7 @@ type pendingRouter struct {
 	router        store.Router
 	managementKey string
 	expiresAt     time.Time
+	inFlight      bool
 }
 
 type enrollments struct {
@@ -137,12 +140,15 @@ func (e *enrollments) writeKeys(now time.Time) error {
 	return os.Rename(f.Name(), e.cfg.AuthorizedKeys)
 }
 
-func (e *enrollments) expire(now time.Time) {
+func (e *enrollments) expire(now time.Time) bool {
+	changed := false
 	for port, claim := range e.pending {
 		if !now.Before(claim.expiresAt) {
 			delete(e.pending, port)
+			changed = true
 		}
 	}
+	return changed
 }
 
 func (e *enrollments) cleanupLoop() {
@@ -150,11 +156,15 @@ func (e *enrollments) cleanupLoop() {
 	defer ticker.Stop()
 	for now := range ticker.C {
 		e.mu.Lock()
-		e.expire(now)
-		if err := e.writeKeys(now); err != nil {
-			log.Printf("подключение роутеров: обновление ключей: %v", err)
+		changed := e.expire(now)
+		var err error
+		if changed {
+			err = e.writeKeys(now)
 		}
 		e.mu.Unlock()
+		if err != nil {
+			log.Printf("подключение роутеров: обновление ключей: %v", err)
+		}
 	}
 }
 
@@ -292,6 +302,32 @@ func (e *enrollments) replyLease(w http.ResponseWriter, p pendingRouter) {
 	})
 }
 
+var sshdPIDRe = regexp.MustCompile(`"sshd",pid=(\d+)`)
+
+func killTunnelSession(port int) {
+	if port <= 0 {
+		return
+	}
+	out, err := exec.Command("ss", "-H", "-ltnp", "sport", "=", fmt.Sprintf(":%d", port)).Output()
+	if err != nil {
+		return
+	}
+	listenAddr := fmt.Sprintf("127.0.0.1:%d", port)
+	selfPID := os.Getpid()
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(line, listenAddr) {
+			continue
+		}
+		for _, m := range sshdPIDRe.FindAllStringSubmatch(line, -1) {
+			pid, convErr := strconv.Atoi(m[1])
+			if convErr != nil || pid <= 1 || pid == selfPID {
+				continue
+			}
+			_ = syscall.Kill(pid, syscall.SIGTERM)
+		}
+	}
+}
+
 func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) {
 	var req enrollmentRequest
 	if !s.loadEnrollment(w, r, &req) {
@@ -299,10 +335,10 @@ func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) 
 	}
 	e := s.enroll
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.expire(time.Now())
 	routers, err := e.st.Routers()
 	if err != nil {
+		e.mu.Unlock()
 		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
 		return
 	}
@@ -310,6 +346,7 @@ func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) 
 	for _, rc := range routers {
 		if rc.Owner == req.Owner {
 			if rc.TunnelPort == req.Port && rc.TunnelKey != "" {
+				e.mu.Unlock()
 				writeJSON(w, http.StatusOK, map[string]any{"router": routerInfo(rc, actor{admin: true}), "created": false})
 				return
 			}
@@ -317,23 +354,49 @@ func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if owned >= req.Limit {
+		e.mu.Unlock()
 		enrollmentError(w, http.StatusConflict, "pairing_limit")
 		return
 	}
 	p, exists := e.pending[req.Port]
 	if !exists || p.router.Owner != req.Owner {
+		e.mu.Unlock()
 		enrollmentError(w, http.StatusNotFound, "pairing_expired")
 		return
 	}
+	if p.inFlight {
+		e.mu.Unlock()
+		enrollmentError(w, http.StatusConflict, "pairing_busy")
+		return
+	}
+	p.inFlight = true
+	e.pending[req.Port] = p
 	rc := p.router
+	e.mu.Unlock()
+
+	clearInFlight := true
+	defer func() {
+		if !clearInFlight {
+			return
+		}
+		e.mu.Lock()
+		if cur, ok := e.pending[req.Port]; ok && cur.router.Owner == req.Owner {
+			cur.inFlight = false
+			e.pending[req.Port] = cur
+		}
+		e.mu.Unlock()
+	}()
+
 	rc.SubURL = strings.TrimSpace(req.URL)
 	set, err := s.fetch(rc, rc.SubURL)
 	if err != nil {
+		log.Printf("подключение роутеров: finish port=%d (pairing_subscription): %v", req.Port, err)
 		enrollmentError(w, http.StatusBadRequest, "pairing_subscription")
 		return
 	}
 	client, ctrl, err := s.connect(rc)
 	if err != nil {
+		log.Printf("подключение роутеров: finish port=%d (pairing_offline): %v", req.Port, err)
 		enrollmentError(w, http.StatusBadGateway, "pairing_offline")
 		return
 	}
@@ -341,44 +404,94 @@ func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) 
 	template := s.loadTemplates()[rc.Firmware]
 	templateCtrl, err := router.AsTemplate(ctrl)
 	if err != nil || template == "" {
+		log.Printf("подключение роутеров: finish port=%d (pairing_unavailable): fw=%s err=%v", req.Port, rc.Firmware, err)
 		enrollmentError(w, http.StatusServiceUnavailable, "pairing_unavailable")
 		return
 	}
 	if _, err := router.ApplyNodes(client, ctrl, set, true); err != nil {
+		log.Printf("подключение роутеров: finish port=%d (pairing_config dry): %v", req.Port, err)
 		enrollmentError(w, http.StatusUnprocessableEntity, "pairing_config")
 		return
 	}
 	if _, err := router.ApplyTemplate(client, templateCtrl, template, s.expand, false); err != nil {
+		log.Printf("подключение роутеров: finish port=%d (pairing_config template): %v", req.Port, err)
 		enrollmentError(w, http.StatusUnprocessableEntity, "pairing_config")
 		return
 	}
 	if _, err := router.ApplyNodes(client, ctrl, set, false); err != nil {
+		log.Printf("подключение роутеров: finish port=%d (pairing_config apply): %v", req.Port, err)
 		enrollmentError(w, http.StatusUnprocessableEntity, "pairing_config")
 		return
 	}
 	wasOn, err := ctrl.VPNState(client)
 	if err != nil {
+		log.Printf("подключение роутеров: finish port=%d (pairing_config vpn_state): %v", req.Port, err)
 		enrollmentError(w, http.StatusUnprocessableEntity, "pairing_config")
 		return
 	}
 	if !wasOn {
 		if err := ctrl.SetVPN(client, true); err != nil {
+			log.Printf("подключение роутеров: finish port=%d (pairing_probe set_vpn): %v", req.Port, err)
 			enrollmentError(w, http.StatusBadGateway, "pairing_probe")
 			return
 		}
 	}
 	nodesCtrl, _ := router.AsNodes(ctrl)
-	reachable, err := nodesCtrl.NodeProbe(client, set.Main())
-	if err != nil || !reachable {
+	candidates := []string{set.Main()}
+	for _, tag := range set.Tags() {
+		if tag != set.Main() {
+			candidates = append(candidates, tag)
+		}
+	}
+	reachable := false
+	var probeErr error
+	for _, tag := range candidates {
+		ok, err := nodesCtrl.NodeProbe(client, tag)
+		if err == nil && ok {
+			reachable = true
+			break
+		}
+		if err != nil {
+			probeErr = err
+		}
+	}
+	if !reachable {
 		if !wasOn {
 			_ = ctrl.SetVPN(client, false)
 		}
+		log.Printf("подключение роутеров: finish port=%d (pairing_probe): %v", req.Port, probeErr)
 		enrollmentError(w, http.StatusBadGateway, "pairing_probe")
+		return
+	}
+
+	e.mu.Lock()
+	e.expire(time.Now())
+	routers, err = e.st.Routers()
+	if err != nil {
+		e.mu.Unlock()
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	owned = 0
+	for _, item := range routers {
+		if item.Owner == req.Owner {
+			owned++
+		}
+	}
+	if owned >= req.Limit {
+		e.mu.Unlock()
+		enrollmentError(w, http.StatusConflict, "pairing_limit")
+		return
+	}
+	if _, stillPending := e.pending[req.Port]; !stillPending {
+		e.mu.Unlock()
+		enrollmentError(w, http.StatusNotFound, "pairing_expired")
 		return
 	}
 	rc.NodesHash = set.Hash()
 	rc.ID, err = e.st.AddRouter(rc)
 	if err != nil {
+		e.mu.Unlock()
 		if !wasOn {
 			_ = ctrl.SetVPN(client, false)
 		}
@@ -386,8 +499,11 @@ func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	delete(e.pending, req.Port)
-	if err := e.writeKeys(time.Now()); err != nil {
-		log.Printf("подключение роутеров: обновление ключей: %v", err)
+	clearInFlight = false
+	keyErr := e.writeKeys(time.Now())
+	e.mu.Unlock()
+	if keyErr != nil {
+		log.Printf("подключение роутеров: обновление ключей: %v", keyErr)
 	}
 	e.st.Log(rc.ID, "owner", "enroll", true, "ok", rc.Firmware)
 	writeJSON(w, http.StatusOK, map[string]any{"router": routerInfo(rc, actor{admin: true}), "created": true})
@@ -431,6 +547,10 @@ func (s *server) handleEnrollmentRevoke(w http.ResponseWriter, r *http.Request) 
 		enrollmentError(w, http.StatusNotFound, "pairing_not_found")
 		return
 	}
+	if target.TunnelKey == "" {
+		enrollmentError(w, http.StatusConflict, "pairing_unavailable")
+		return
+	}
 	delete(e.pending, target.TunnelPort)
 	if err := e.st.DeleteRouter(target.ID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -444,6 +564,7 @@ func (s *server) handleEnrollmentRevoke(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
 		return
 	}
+	killTunnelSession(target.TunnelPort)
 	e.st.Log(target.ID, "owner", "revoke", false, "ok", strconv.Itoa(target.TunnelPort))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":           true,

@@ -36,7 +36,15 @@ done
 # пользователь туннелей
 id tunnel >/dev/null 2>&1 || useradd -m -s /bin/sh tunnel
 install -d -m 700 -o tunnel -g tunnel /home/tunnel/.ssh
-install -m 600 -o tunnel -g tunnel "$SRC/home/tunnel/.ssh/authorized_keys" /home/tunnel/.ssh/authorized_keys
+[ -f "$SRC/home/tunnel/.ssh/authorized_keys" ] && install -m 600 -o tunnel -g tunnel "$SRC/home/tunnel/.ssh/authorized_keys" /home/tunnel/.ssh/authorized_keys
+
+# self-enrolled туннели (megafort-tunnel)
+id megafort-tunnel >/dev/null 2>&1 || useradd -r -M -s /usr/sbin/nologin megafort-tunnel
+if [ -d "$SRC/etc/ssh/sshd_config.d" ]; then
+	install -d -m 755 /etc/ssh/sshd_config.d
+	cp -a "$SRC/etc/ssh/sshd_config.d/." /etc/ssh/sshd_config.d/
+fi
+[ -f "$SRC/etc/ssh/megafort-router-keys" ] && install -m 644 "$SRC/etc/ssh/megafort-router-keys" /etc/ssh/megafort-router-keys
 
 cp /etc/ssh/sshd_config /etc/ssh/sshd_config.before-restore
 cp "$SRC/etc/ssh/sshd_config" /etc/ssh/sshd_config

@@ -130,10 +130,11 @@ type HealthResponse struct {
 }
 
 type RouterInfo struct {
-	ID          int    `json:"id"`
-	Name        string `json:"name"`
-	Firmware    string `json:"firmware"`
-	DisplayName string `json:"display_name,omitempty"` // только админу
+	ID           int    `json:"id"`
+	Name         string `json:"name"`
+	Firmware     string `json:"firmware"`
+	DisplayName  string `json:"display_name,omitempty"` // только админу
+	SelfEnrolled bool   `json:"self_enrolled,omitempty"`
 
 	Owner     string  `json:"owner,omitempty"`
 	Access    []int64 `json:"access,omitempty"`
