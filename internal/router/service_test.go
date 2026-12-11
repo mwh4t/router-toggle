@@ -97,3 +97,79 @@ func TestCheckHealthProbe(t *testing.T) {
 		t.Fatalf("ручной режим без проверки канала: %+v probed=%v err=%v", h, r.probed, err)
 	}
 }
+
+// заглушка для openwrt vpn
+type openwrtVPNRunner struct {
+	nftOn       bool
+	dnsnatOn    bool
+	serversFile string
+	dnsUp       bool
+	calls       []string
+}
+
+func (o *openwrtVPNRunner) Run(cmd string) (string, error) {
+	o.calls = append(o.calls, cmd)
+	switch {
+	case strings.Contains(cmd, "uci set dhcp.@dnsmasq[0].serversfile="):
+		o.serversFile = openwrtServersPath
+		o.nftOn = true
+		o.dnsnatOn = true
+		return "", nil
+	case strings.Contains(cmd, "uci -q delete dhcp.@dnsmasq[0].serversfile"):
+		o.serversFile = ""
+		return "", nil
+	case strings.Contains(cmd, "nft flush table xray") && strings.Contains(cmd, "nft flush table dnsnat"):
+		o.nftOn = false
+		o.dnsnatOn = false
+		return "", nil
+	case cmd == "/etc/init.d/dnsmasq restart":
+		return "", nil
+	case strings.Contains(cmd, "pidof dnsmasq"):
+		if o.dnsUp {
+			return "yes\n", nil
+		}
+		return "no\n", nil
+	case strings.Contains(cmd, "nft list table ip xray"):
+		if o.nftOn && o.serversFile == openwrtServersPath {
+			return "yes\n", nil
+		}
+		return "no\n", nil
+	}
+	return "", errors.New("unexpected: " + cmd)
+}
+
+func TestApplyVPNOpenWrt(t *testing.T) {
+	r := &openwrtVPNRunner{nftOn: true, dnsnatOn: true, serversFile: openwrtServersPath, dnsUp: true}
+
+	on, err := ApplyVPN(r, OpenWrt{}, false)
+	if err != nil || on {
+		t.Fatalf("выключение: on=%v err=%v", on, err)
+	}
+	if r.serversFile != "" || r.nftOn || r.dnsnatOn {
+		t.Fatalf("ожидал сброс serversfile и nft, получил %+v", r)
+	}
+	joined := strings.Join(r.calls, "\n")
+	if !strings.Contains(joined, "/etc/init.d/dnsmasq restart") || !strings.Contains(joined, "pidof dnsmasq") {
+		t.Fatalf("не было перезапуска dnsmasq:\n%s", joined)
+	}
+
+	on, err = ApplyVPN(r, OpenWrt{}, true)
+	if err != nil || !on {
+		t.Fatalf("включение: on=%v err=%v", on, err)
+	}
+	if r.serversFile != openwrtServersPath || !r.nftOn || !r.dnsnatOn {
+		t.Fatalf("ожидал восстановление serversfile и nft, получил %+v", r)
+	}
+
+	// рассинхрон: nft есть, а serversfile отсутствует
+	rMismatch := &openwrtVPNRunner{nftOn: true, dnsnatOn: true, serversFile: "", dnsUp: true}
+	if state, err := (OpenWrt{}).VPNState(rMismatch); err != nil || state {
+		t.Fatalf("при отсутствии serversfile vpn должен считаться выключенным: state=%v err=%v", state, err)
+	}
+
+	// ошибка при падении dnsmasq
+	rDown := &openwrtVPNRunner{nftOn: true, dnsnatOn: true, serversFile: openwrtServersPath, dnsUp: false}
+	if _, err := ApplyVPN(rDown, OpenWrt{}, false); !errors.Is(err, ErrServiceFailed) {
+		t.Fatalf("ожидал ErrServiceFailed при падении dnsmasq, получил %v", err)
+	}
+}
