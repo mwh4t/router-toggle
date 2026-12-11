@@ -74,7 +74,11 @@ func (OpenWrt) Plan(r Runner, op Op, value bool) (*Plan, error) {
 	return plan, nil
 }
 
-const openwrtVPNOn = "nft list table ip xray 2>/dev/null | grep -q tproxy"
+const (
+	openwrtNFTOn = "nft list table ip xray 2>/dev/null | grep -q tproxy"
+	openwrtDNSOn = `[ "$(uci -q get dhcp.@dnsmasq[0].serversfile)" = "` + openwrtServersPath + `" ]`
+	openwrtVPNOn = openwrtNFTOn + " && " + openwrtDNSOn
+)
 
 func (OpenWrt) Restart(r Runner) error {
 	// vpn выключен
@@ -89,13 +93,25 @@ func (OpenWrt) VPNState(r Runner) (bool, error) {
 	return yesNo(r, openwrtVPNOn+" && echo yes || echo no")
 }
 
-func (OpenWrt) SetVPN(r Runner, on bool) error {
-	cmd := "nft flush table xray"
+func (o OpenWrt) SetVPN(r Runner, on bool) error {
 	if on {
-		cmd = "nft flush table xray 2>/dev/null; sh " + shq(openwrtRCLocalPath)
+		cmd := "uci set dhcp.@dnsmasq[0].serversfile=" + shq(openwrtServersPath) +
+			" && uci commit dhcp && (nft flush table xray 2>/dev/null || true) && sh " + shq(openwrtRCLocalPath)
+		if out, err := r.Run(cmd); err != nil {
+			return fmt.Errorf("включение vpn: %w (%s)", err, strings.TrimSpace(out))
+		}
+		return o.RestartDNS(r)
 	}
+	cmd := "(uci -q delete dhcp.@dnsmasq[0].serversfile || true) && uci commit dhcp"
 	if out, err := r.Run(cmd); err != nil {
-		return fmt.Errorf("%s: %w (%s)", cmd, err, strings.TrimSpace(out))
+		return fmt.Errorf("выключение dnsmasq serversfile: %w (%s)", err, strings.TrimSpace(out))
+	}
+	if err := o.RestartDNS(r); err != nil {
+		return err
+	}
+	flushCmd := "(nft flush table xray 2>/dev/null || true) && (nft flush table dnsnat 2>/dev/null || true)"
+	if out, err := r.Run(flushCmd); err != nil {
+		return fmt.Errorf("сброс nft: %w (%s)", err, strings.TrimSpace(out))
 	}
 	return nil
 }
