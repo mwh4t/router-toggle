@@ -280,3 +280,131 @@ func TestEnrollmentRevokeRejectsLegacyRouterAndExpireSignalsChange(t *testing.T)
 		t.Fatalf("expected expire()=true when lease expires")
 	}
 }
+
+func TestEnrollmentSessionClaimStatusAndInstallScript(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "routers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	keysPath := filepath.Join(dir, "authorized_keys")
+	enroll, err := newEnrollments(enrollmentConfig{
+		Host: "home.example.org", Port: 4444, User: "megafort-tunnel",
+		HostKey: publicTestKey(t), AuthorizedKeys: keysPath, FirstPort: 23600, LastPort: 23620,
+	}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const adminCode = "ABCDEFGHJKLMNPQRST"
+	s := &server{cfg: &Config{AdminCode: adminCode}, enroll: enroll, st: st, limiter: auth.NewLimiter()}
+
+	// embedded install script served over GET /v1/install.sh
+	reqGet := httptest.NewRequest(http.MethodGet, "/v1/install.sh", nil)
+	recGet := httptest.NewRecorder()
+	s.handleInstallScript(recGet, reqGet)
+	if recGet.Code != http.StatusOK || !strings.HasPrefix(recGet.Body.String(), "#!/bin/sh\n") {
+		t.Fatalf("install.sh status=%d body_prefix=%q", recGet.Code, recGet.Body.String()[:min(30, recGet.Body.Len())])
+	}
+
+	// create enrollment session
+	sessBody, _ := json.Marshal(enrollmentRequest{
+		Code: adminCode, Owner: "13", Limit: 2, URL: "https://sub.example.org/test",
+	})
+	reqSess := httptest.NewRequest(http.MethodPost, "/v1/enrollment/session", strings.NewReader(string(sessBody)))
+	reqSess.Header.Set("X-Client-Version", "1")
+	recSess := httptest.NewRecorder()
+	s.handleEnrollmentSession(recSess, reqSess)
+	if recSess.Code != http.StatusOK {
+		t.Fatalf("session status=%d body=%s", recSess.Code, recSess.Body)
+	}
+	var sessResp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(recSess.Body.Bytes(), &sessResp); err != nil || len(sessResp.Token) != 11 || sessResp.Token[5] != '-' {
+		t.Fatalf("unexpected token: %s %v", recSess.Body, err)
+	}
+
+	// status before claim is pending
+	stBody, _ := json.Marshal(sessionStatusRequest{Code: adminCode, Owner: "13", Token: sessResp.Token})
+	reqSt := httptest.NewRequest(http.MethodPost, "/v1/enrollment/status", strings.NewReader(string(stBody)))
+	reqSt.Header.Set("X-Client-Version", "1")
+	recSt := httptest.NewRecorder()
+	s.handleEnrollmentStatus(recSt, reqSt)
+	if recSt.Code != http.StatusOK || !strings.Contains(recSt.Body.String(), `"pending"`) {
+		t.Fatalf("pending status mismatch: %d %s", recSt.Code, recSt.Body)
+	}
+
+	// invalid token returns plain error
+	badClaim := httptest.NewRequest(http.MethodPost, "/v1/enrollment/claim", strings.NewReader(`{"token":"WRONG-TOKEN","firmware":"openwrt"}`))
+	badClaim.Header.Set("Accept", "text/plain")
+	recBad := httptest.NewRecorder()
+	s.handleEnrollmentClaim(recBad, badClaim)
+	if recBad.Code != http.StatusNotFound || !strings.Contains(recBad.Body.String(), "error=pairing_expired") {
+		t.Fatalf("bad token claim = %d %s", recBad.Code, recBad.Body)
+	}
+
+	// valid claim with plain text response and model display name
+	tKey, hKey := publicTestKey(t), publicTestKey(t)
+	claimPayload, _ := json.Marshal(sessionClaimRequest{
+		Token:     strings.ToLower(sessResp.Token),
+		Firmware:  "openwrt",
+		Model:     "Xiaomi Mi Router 3G \"quoted\"\n",
+		TunnelKey: tKey,
+		HostKey:   hKey,
+	})
+	reqClaim := httptest.NewRequest(http.MethodPost, "/v1/enrollment/claim", strings.NewReader(string(claimPayload)))
+	reqClaim.Header.Set("Accept", "text/plain")
+	recClaim := httptest.NewRecorder()
+	s.handleEnrollmentClaim(recClaim, reqClaim)
+	if recClaim.Code != http.StatusOK {
+		t.Fatalf("claim status=%d body=%s", recClaim.Code, recClaim.Body)
+	}
+	plain := recClaim.Body.String()
+	for _, want := range []string{"ok=1\n", "host=home.example.org\n", "ssh_port=4444\n", "user=megafort-tunnel\n", "port=236", "host_key=", "management_key="} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("claim plain missing %q in:\n%s", want, plain)
+		}
+	}
+
+	// idempotent retry returns exact same plain payload
+	reqClaim2 := httptest.NewRequest(http.MethodPost, "/v1/enrollment/claim", strings.NewReader(string(claimPayload)))
+	reqClaim2.Header.Set("Accept", "text/plain")
+	recClaim2 := httptest.NewRecorder()
+	s.handleEnrollmentClaim(recClaim2, reqClaim2)
+	if recClaim2.Code != http.StatusOK || recClaim2.Body.String() != plain {
+		t.Fatalf("claim retry changed response: %d %s", recClaim2.Code, recClaim2.Body)
+	}
+
+	// check model sanitized in pending router and status is claimed
+	enroll.mu.Lock()
+	sess := enroll.sessions[sessResp.Token]
+	pending := enroll.pending[sess.port]
+	enroll.mu.Unlock()
+	if pending.router.DisplayName != "Xiaomi Mi Router 3G quoted" {
+		t.Fatalf("unexpected cleaned DisplayName: %q", pending.router.DisplayName)
+	}
+	reqSt2 := httptest.NewRequest(http.MethodPost, "/v1/enrollment/status", strings.NewReader(string(stBody)))
+	reqSt2.Header.Set("X-Client-Version", "1")
+	recSt2 := httptest.NewRecorder()
+	s.handleEnrollmentStatus(recSt2, reqSt2)
+	if recSt2.Code != http.StatusOK || !strings.Contains(recSt2.Body.String(), `"claimed"`) {
+		t.Fatalf("claimed status mismatch: %d %s", recSt2.Code, recSt2.Body)
+	}
+
+	// creating a new session for same owner replaces old unfinished one
+	reqSess2 := httptest.NewRequest(http.MethodPost, "/v1/enrollment/session", strings.NewReader(string(sessBody)))
+	reqSess2.Header.Set("X-Client-Version", "1")
+	recSess2 := httptest.NewRecorder()
+	s.handleEnrollmentSession(recSess2, reqSess2)
+	if recSess2.Code != http.StatusOK {
+		t.Fatalf("reissue session status=%d body=%s", recSess2.Code, recSess2.Body)
+	}
+	reqStOld := httptest.NewRequest(http.MethodPost, "/v1/enrollment/status", strings.NewReader(string(stBody)))
+	reqStOld.Header.Set("X-Client-Version", "1")
+	recStOld := httptest.NewRecorder()
+	s.handleEnrollmentStatus(recStOld, reqStOld)
+	if recStOld.Code != http.StatusOK || !strings.Contains(recStOld.Body.String(), `"expired"`) {
+		t.Fatalf("old session should expire on reissue: %d %s", recStOld.Code, recStOld.Body)
+	}
+}
