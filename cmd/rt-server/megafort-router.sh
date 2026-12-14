@@ -5,6 +5,7 @@ umask 077
 API_BASE=${MEGAFORT_RT_API:-https://rt.morningwalkhomefortea.org}
 INSTALL_URL=${MEGAFORT_INSTALL_URL:-https://megafort.org/r}
 ENROLL_OK_MARKER=/tmp/megafort-enroll.ok
+ROLLBACK_PIDFILE=/tmp/megafort-rollback.pid
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 step() { printf '\n[%s] %s\n' "$1" "$2"; }
@@ -234,23 +235,34 @@ rollback_openwrt() {
     fi
 }
 
+kill_rollback_timer() {
+    if [ -s "$ROLLBACK_PIDFILE" ]; then
+        old_pid=$(cat "$ROLLBACK_PIDFILE" 2>/dev/null || true)
+        [ -n "$old_pid" ] && kill "$old_pid" 2>/dev/null || true
+        rm -f "$ROLLBACK_PIDFILE"
+    fi
+}
+
 arm_rollback_timer() {
     [ "$platform" = openwrt ] || return 0
+    kill_rollback_timer
     rm -f "$ENROLL_OK_MARKER"
     mkdir -m 700 -p "$directory"
     save_self "$directory/setup.sh"
     (
         trap '' HUP
-        sleep 360
+        sleep 600
         if [ ! -f "$ENROLL_OK_MARKER" ]; then
-            logger -t megafort-setup "enrollment timed out after 6m, rolling back openwrt changes" 2>/dev/null || true
+            logger -t megafort-setup "enrollment timed out after 10m, rolling back openwrt changes" 2>/dev/null || true
             /bin/sh "$directory/setup.sh" rollback-auto >/dev/null 2>&1 || true
         fi
     ) </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$ROLLBACK_PIDFILE"
 }
 
 disarm_rollback_timer() {
     : > "$ENROLL_OK_MARKER"
+    kill_rollback_timer
 }
 
 save_self() {
@@ -669,9 +681,11 @@ ROUTE
 
 read_keys() {
     mkdir -m 700 -p "$directory"
+    chmod 700 "$directory"
     if [ ! -f "$directory/tunnel" ]; then
         ssh-keygen -q -t ed25519 -N '' -C megafort-tunnel -f "$directory/tunnel"
     fi
+    chmod 600 "$directory/tunnel"
     tunnel_pub=$(ssh-keygen -y -f "$directory/tunnel" | awk '$1 == "ssh-ed25519" {print $2}')
     host_pub=''
     for kind in ed25519 ecdsa rsa; do
@@ -721,12 +735,42 @@ tunnel() {
         IFS= read -r user
         IFS= read -r forward
     } < "$directory/connection"
+    chmod 700 "$directory" 2>/dev/null || true
+    chmod 600 "$directory/tunnel" 2>/dev/null || true
     exec ssh -F /dev/null -NT -i "$directory/tunnel" -p "$remote_ssh" \
         -o "UserKnownHostsFile=$directory/known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes \
         -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
         -o ExitOnForwardFailure=yes \
         -R "127.0.0.1:$forward:127.0.0.1:$local_port" "$user@$host"
+}
+
+diagnose_tunnel() {
+    [ -r "$directory/connection" ] || return 0
+    {
+        IFS= read -r d_host
+        IFS= read -r d_ssh
+        IFS= read -r d_user
+        IFS= read -r d_fwd
+    } < "$directory/connection"
+    diag_out=$(mktemp /tmp/mf-diag.XXXXXX 2>/dev/null || printf '/tmp/mf-diag.log')
+    ssh -v -F /dev/null -NT -i "$directory/tunnel" -p "$d_ssh" \
+        -o "UserKnownHostsFile=$directory/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+        -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes \
+        -o ConnectTimeout=6 -o ExitOnForwardFailure=yes \
+        -R "127.0.0.1:$d_fwd:127.0.0.1:$local_port" "$d_user@$d_host" >"$diag_out" 2>&1 &
+    dpid=$!
+    i=0
+    while [ "$i" -lt 8 ] && kill -0 "$dpid" 2>/dev/null; do
+        sleep 1
+        i=$((i + 1))
+    done
+    kill "$dpid" 2>/dev/null || true
+    wait "$dpid" 2>/dev/null || true
+    printf '\n--- диагностика туннеля ---\n' >&2
+    tail -n 15 "$diag_out" >&2 || true
+    printf '---------------------------\n' >&2
+    rm -f "$diag_out"
 }
 
 install_service() {
@@ -739,6 +783,7 @@ start_service() {
     procd_open_instance
     procd_set_param command /bin/sh /etc/megafort-router/setup.sh tunnel
     procd_set_param respawn 3600 10 0
+    procd_set_param stderr 1
     procd_close_instance
 }
 SERVICE
@@ -816,6 +861,7 @@ enroll() {
         [ ! -x /opt/etc/init.d/S22revssh ] || fail 'роутер уже подключён к Megafort · открой его в боте'
     fi
 
+    kill_rollback_timer
     armed_rollback=0
     if is_base_configured; then
         step '2/5' 'Xray уже настроен, проверяю утилиты...'
@@ -889,6 +935,7 @@ enroll() {
     done
 
     if [ -z "$done_name" ]; then
+        diagnose_tunnel
         fail "${last_err:-роутер не успел выйти на связь · попробуй запустить команду ещё раз или напиши в поддержку}"
     fi
 
