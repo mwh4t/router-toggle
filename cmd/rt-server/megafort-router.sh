@@ -94,6 +94,35 @@ is_base_configured() {
     fi
 }
 
+openssh_bin() {
+    if [ "$platform" = openwrt ] && [ -x /usr/libexec/ssh-openssh ]; then
+        printf '/usr/libexec/ssh-openssh\n'
+        return 0
+    fi
+    cand=$(command -v ssh 2>/dev/null || true)
+    if [ -n "$cand" ] && "$cand" -V 2>&1 | grep -qi 'OpenSSH'; then
+        printf '%s\n' "$cand"
+        return 0
+    fi
+    return 1
+}
+
+openssh_keygen_bin() {
+    if [ "$platform" = openwrt ] && [ -x /usr/libexec/ssh-keygen-openssh ]; then
+        printf '/usr/libexec/ssh-keygen-openssh\n'
+        return 0
+    fi
+    cand=$(command -v ssh-keygen 2>/dev/null || true)
+    if [ -n "$cand" ]; then
+        real=$(readlink -f "$cand" 2>/dev/null || printf '%s' "$cand")
+        case "$real" in
+            *dropbear*) return 1 ;;
+            *) printf '%s\n' "$cand"; return 0 ;;
+        esac
+    fi
+    return 1
+}
+
 check_base() {
     if [ "$platform" = openwrt ]; then
         [ ! -x /etc/init.d/revssh ] || fail 'роутер уже подключён к Megafort · открой его в боте'
@@ -104,17 +133,17 @@ check_base() {
         is_base_configured ||
             fail 'нужны файлы маршрутизации Megafort для XKeen'
     fi
-    command -v ssh >/dev/null 2>&1 &&
-        command -v ssh-keygen >/dev/null 2>&1 &&
+    openssh_bin >/dev/null 2>&1 &&
+        openssh_keygen_bin >/dev/null 2>&1 &&
         command -v dropbearkey >/dev/null 2>&1 ||
-        fail 'нужны OpenSSH client, ssh-keygen и Dropbear'
+        fail 'нужны OpenSSH client, openssh-keygen и Dropbear'
 }
 
 ensure_tools() {
     if [ "$platform" = openwrt ]; then
         need=''
-        command -v ssh >/dev/null 2>&1 || need="$need openssh-client"
-        command -v ssh-keygen >/dev/null 2>&1 || need="$need openssh-keygen"
+        openssh_bin >/dev/null 2>&1 || need="$need openssh-client"
+        openssh_keygen_bin >/dev/null 2>&1 || need="$need openssh-keygen"
         command -v curl >/dev/null 2>&1 || need="$need curl ca-bundle"
         if [ -n "$need" ]; then
             mgr=$(pkg_mgr) || fail 'не найден менеджер пакетов apk или opkg'
@@ -130,8 +159,8 @@ ensure_tools() {
         fi
     else
         need=''
-        command -v ssh >/dev/null 2>&1 || need="$need openssh-client"
-        command -v ssh-keygen >/dev/null 2>&1 || need="$need openssh-keygen"
+        openssh_bin >/dev/null 2>&1 || need="$need openssh-client"
+        openssh_keygen_bin >/dev/null 2>&1 || need="$need openssh-keygen"
         command -v curl >/dev/null 2>&1 || need="$need curl"
         if [ -n "$need" ]; then
             /opt/bin/opkg update >/dev/null 2>&1 || /opt/bin/opkg update
@@ -196,7 +225,7 @@ preflight() {
         nft_ok=no; command -v nft >/dev/null 2>&1 && nft_ok=yes
         xray_ok=no; command -v xray >/dev/null 2>&1 && xray_ok=yes
         ssh_ok=no
-        command -v ssh >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 && command -v dropbearkey >/dev/null 2>&1 && ssh_ok=yes
+        openssh_bin >/dev/null 2>&1 && openssh_keygen_bin >/dev/null 2>&1 && command -v dropbearkey >/dev/null 2>&1 && ssh_ok=yes
         xray_cfg=no; is_base_configured && xray_cfg=yes
         legacy=no; [ -x /etc/init.d/revssh ] && legacy=yes
         [ -n "$model" ] && printf 'model=%s\n' "$model"
@@ -206,7 +235,7 @@ preflight() {
     else
         routing_ok=no; is_base_configured && routing_ok=yes
         ssh_ok=no
-        command -v ssh >/dev/null 2>&1 && command -v ssh-keygen >/dev/null 2>&1 && command -v dropbearkey >/dev/null 2>&1 && ssh_ok=yes
+        openssh_bin >/dev/null 2>&1 && openssh_keygen_bin >/dev/null 2>&1 && command -v dropbearkey >/dev/null 2>&1 && ssh_ok=yes
         legacy=no; [ -x /opt/etc/init.d/S22revssh ] && legacy=yes
         entware_kb=$(df -Pk /opt 2>/dev/null | awk 'NR==2{print $4}' || true)
         geosite_ok=no; [ -s /opt/etc/xray/dat/geosite_v2fly.dat ] && geosite_ok=yes
@@ -301,14 +330,12 @@ install_openwrt() (
 
     if [ "$mgr" = apk ]; then
         apk update
-        apk add xray-core kmod-nft-tproxy openssh-client curl ca-bundle
-        command -v ssh-keygen >/dev/null 2>&1 || apk add openssh-keygen
+        apk add xray-core kmod-nft-tproxy openssh-client openssh-keygen curl ca-bundle
         ip rule show >/dev/null 2>&1 || apk add ip-full
         cron_cmd='0 6 * * 0 apk update && apk add --upgrade xray-core && /etc/init.d/xray restart'
     else
         opkg update
-        opkg install xray-core kmod-nft-tproxy openssh-client curl ca-bundle
-        command -v ssh-keygen >/dev/null 2>&1 || opkg install openssh-keygen
+        opkg install xray-core kmod-nft-tproxy openssh-client openssh-keygen curl ca-bundle
         ip rule show >/dev/null 2>&1 || opkg install ip-full
         cron_cmd='0 6 * * 0 opkg update && opkg upgrade xray-core && /etc/init.d/xray restart'
     fi
@@ -682,11 +709,15 @@ ROUTE
 read_keys() {
     mkdir -m 700 -p "$directory"
     chmod 700 "$directory"
-    if [ ! -f "$directory/tunnel" ]; then
-        ssh-keygen -q -t ed25519 -N '' -C megafort-tunnel -f "$directory/tunnel"
+    keygen=$(openssh_keygen_bin) || fail 'нужен openssh-keygen (установлена только заглушка Dropbear)'
+    if [ ! -f "$directory/tunnel" ] || ! grep -qs 'BEGIN OPENSSH PRIVATE KEY' "$directory/tunnel" 2>/dev/null; then
+        rm -f "$directory/tunnel" "$directory/tunnel.pub"
+        "$keygen" -q -t ed25519 -N '' -C megafort-tunnel -f "$directory/tunnel"
     fi
     chmod 600 "$directory/tunnel"
-    tunnel_pub=$(ssh-keygen -y -f "$directory/tunnel" | awk '$1 == "ssh-ed25519" {print $2}')
+    grep -qs 'BEGIN OPENSSH PRIVATE KEY' "$directory/tunnel" 2>/dev/null ||
+        fail 'приватный ключ туннеля создан не в формате OpenSSH'
+    tunnel_pub=$("$keygen" -y -f "$directory/tunnel" | awk '$1 == "ssh-ed25519" {print $2}')
     host_pub=''
     for kind in ed25519 ecdsa rsa; do
         file="$dropbear_dir/dropbear_$kind""_host_key"
@@ -737,7 +768,8 @@ tunnel() {
     } < "$directory/connection"
     chmod 700 "$directory" 2>/dev/null || true
     chmod 600 "$directory/tunnel" 2>/dev/null || true
-    exec ssh -F /dev/null -NT -i "$directory/tunnel" -p "$remote_ssh" \
+    ssh_cmd=$(openssh_bin) || ssh_cmd=ssh
+    exec "$ssh_cmd" -F /dev/null -NT -i "$directory/tunnel" -p "$remote_ssh" \
         -o "UserKnownHostsFile=$directory/known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes \
         -o ConnectTimeout=12 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
@@ -754,7 +786,8 @@ diagnose_tunnel() {
         IFS= read -r d_fwd
     } < "$directory/connection"
     diag_out=$(mktemp /tmp/mf-diag.XXXXXX 2>/dev/null || printf '/tmp/mf-diag.log')
-    ssh -v -F /dev/null -NT -i "$directory/tunnel" -p "$d_ssh" \
+    ssh_cmd=$(openssh_bin) || ssh_cmd=ssh
+    "$ssh_cmd" -v -F /dev/null -NT -i "$directory/tunnel" -p "$d_ssh" \
         -o "UserKnownHostsFile=$directory/known_hosts" -o GlobalKnownHostsFile=/dev/null \
         -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -o BatchMode=yes \
         -o ConnectTimeout=6 -o ExitOnForwardFailure=yes \
