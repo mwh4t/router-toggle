@@ -196,9 +196,26 @@ func (x *Index) Search(query string, limit int) []Match {
 	byName(prefix)
 	byName(contains)
 
-	out := append(append(exact, prefix...), contains...)
+	domainQ := cleanDomainQuery(q)
+	var out []Match
+	seen := make(map[string]struct{})
+	addUnique := func(items []Match) {
+		for _, m := range items {
+			if _, ok := seen[m.Name]; !ok {
+				seen[m.Name] = struct{}{}
+				out = append(out, m)
+			}
+		}
+	}
+
+	addUnique(exact)
+	if strings.Contains(domainQ, ".") {
+		addUnique(x.byDomain(domainQ))
+	}
+	addUnique(prefix)
+	addUnique(contains)
 	if len(out) == 0 {
-		out = x.byDomain(q)
+		addUnique(x.byDomain(domainQ))
 	}
 	if len(out) > limit {
 		out = out[:limit]
@@ -206,8 +223,21 @@ func (x *Index) Search(query string, limit int) []Match {
 	return out
 }
 
-// wikipedia -> wikimedia, где есть wikipedia.org
+func cleanDomainQuery(q string) string {
+	q = strings.TrimPrefix(q, "https://")
+	q = strings.TrimPrefix(q, "http://")
+	if i := strings.IndexAny(q, "/?#"); i >= 0 {
+		q = q[:i]
+	}
+	q = strings.TrimPrefix(q, "www.")
+	return strings.TrimSuffix(q, ".")
+}
+
+// wikipedia -> wikimedia, epicgames.com / store.epicgames.com -> epicgames
 func (x *Index) byDomain(q string) []Match {
+	if q == "" {
+		return nil
+	}
 	var out []Match
 	for name, rules := range x.sets {
 		if Hidden(name) {
@@ -217,7 +247,8 @@ func (x *Index) byDomain(q string) []Match {
 			if r.Type != TypeDomain && r.Type != TypeFull {
 				continue
 			}
-			if r.Value == q || strings.HasPrefix(r.Value, q+".") || strings.HasSuffix(r.Value, "."+q) {
+			if r.Value == q || strings.HasPrefix(r.Value, q+".") || strings.HasSuffix(r.Value, "."+q) ||
+				(r.Type == TypeDomain && strings.HasSuffix(q, "."+r.Value)) {
 				out = append(out, Match{Name: name, Size: len(rules)})
 				break
 			}

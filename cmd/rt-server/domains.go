@@ -95,16 +95,18 @@ func (s *server) handleDomainSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := api.DomainSearchResponse{}
-	for _, m := range s.geo.Search(req.Query, 8) {
+	searchQuery := req.Query
+	if d := normalizeDomain(req.Query); router.ValidDomain(d) {
+		out.Domain = d
+		searchQuery = d
+	}
+	for _, m := range s.geo.Search(searchQuery, 8) {
 		if rc.Firmware == router.FirmwareOpenWrt && !a.admin {
 			if domains, _ := s.geo.Expand(m.Name); len(domains) > openwrtCategoryLimit {
 				continue
 			}
 		}
 		out.Matches = append(out.Matches, api.DomainMatch{Name: m.Name, Size: m.Size})
-	}
-	if d := normalizeDomain(req.Query); router.ValidDomain(d) {
-		out.Domain = d
 	}
 	writeJSON(w, http.StatusOK, out)
 }

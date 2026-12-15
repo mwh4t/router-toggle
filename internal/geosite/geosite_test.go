@@ -99,3 +99,27 @@ func TestExpandXrayAndAliases(t *testing.T) {
 		t.Fatalf("alias search gemini: %+v", m)
 	}
 }
+
+func TestSearchDomainSubdomainAndURL(t *testing.T) {
+	x := sample()
+	x.sets["epicgames"] = []Rule{
+		{Type: TypeDomain, Value: "epicgames.com"},
+		{Type: TypeFull, Value: "cdn.epicgames.net"},
+	}
+	x.sets["store-misc"] = []Rule{{Type: TypeDomain, Value: "unrelated.example"}}
+
+	for _, q := range []string{"epicgames.com", "store.epicgames.com", "https://www.epicgames.com/store"} {
+		m := x.Search(q, 10)
+		if len(m) == 0 || m[0].Name != "epicgames" {
+			t.Fatalf("query %q expected epicgames first, got %+v", q, m)
+		}
+	}
+	// Exact full rule matches exact domain, not arbitrary subdomain
+	m := x.Search("cdn.epicgames.net", 10)
+	if len(m) == 0 || m[0].Name != "epicgames" {
+		t.Fatalf("exact TypeFull match failed: %+v", m)
+	}
+	if m := x.Search("sub.cdn.epicgames.net", 10); len(m) != 0 {
+		t.Fatalf("TypeFull matched subdomain unexpectedly: %+v", m)
+	}
+}
