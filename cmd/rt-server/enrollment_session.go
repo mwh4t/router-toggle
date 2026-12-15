@@ -24,6 +24,9 @@ import (
 //go:embed megafort-router.sh
 var installScript []byte
 
+//go:embed megafort-router.ps1
+var installScriptPS1 []byte
+
 const (
 	sessionAlphabet   = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 	sessionTokenLen   = 10
@@ -145,6 +148,19 @@ func (s *server) handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(installScript)
+	}
+}
+
+func (s *server) handleInstallScriptPS1(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(installScriptPS1)
 	}
 }
 

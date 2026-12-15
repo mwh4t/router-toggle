@@ -85,7 +85,7 @@ func newEnrollments(cfg enrollmentConfig, st *store.Store) (*enrollments, error)
 	key, ok := publicKey(cfg.HostKey, ssh.KeyAlgoED25519)
 	if !ok || !router.ValidDomain(cfg.Host) || cfg.Port < 1 || cfg.Port > 65535 ||
 		!tunnelAccount.MatchString(cfg.User) || !filepath.IsAbs(cfg.AuthorizedKeys) ||
-		cfg.FirstPort < 23000 || cfg.LastPort > 65000 || cfg.FirstPort > cfg.LastPort ||
+		cfg.FirstPort < 22100 || cfg.LastPort > 65000 || cfg.FirstPort > cfg.LastPort ||
 		cfg.LastPort-cfg.FirstPort > 999 || cfg.Port >= cfg.FirstPort && cfg.Port <= cfg.LastPort {
 		return nil, fmt.Errorf("некорректные параметры отдельного входа для роутеров")
 	}

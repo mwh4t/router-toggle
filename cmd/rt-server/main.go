@@ -119,6 +119,7 @@ func main() {
 	mux.HandleFunc("/v1/routers/owner", s.handleRouterOwner)
 	mux.HandleFunc("/v1/routers/primary", s.handleRouterPrimary)
 	mux.HandleFunc("/v1/install.sh", s.handleInstallScript)
+	mux.HandleFunc("/v1/install.ps1", s.handleInstallScriptPS1)
 	mux.HandleFunc("/v1/enrollment/session", s.handleEnrollmentSession)
 	mux.HandleFunc("/v1/enrollment/claim", s.handleEnrollmentClaim)
 	mux.HandleFunc("/v1/enrollment/complete", s.handleEnrollmentComplete)

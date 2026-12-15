@@ -10,6 +10,117 @@ ROLLBACK_PIDFILE=/tmp/megafort-rollback.pid
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 step() { printf '\n[%s] %s\n' "$1" "$2"; }
 
+WIFI_NEW_SSID=''
+WIFI_NEW_KEY=''
+
+is_router_env() {
+    if [ -r /etc/openwrt_release ] && command -v uci >/dev/null 2>&1; then
+        return 0
+    fi
+    if [ -x /opt/etc/init.d/S05xkeen ] && [ -x /opt/bin/opkg ]; then
+        return 0
+    fi
+    if [ -x /opt/bin/opkg ]; then
+        return 0
+    fi
+    return 1
+}
+
+read_tty() {
+    _var=$1
+    _prompt=$2
+    printf '%s' "$_prompt" >&2
+    if [ -r /dev/tty ]; then
+        IFS= read -r "$_var" < /dev/tty || eval "$_var=''"
+    else
+        IFS= read -r "$_var" || eval "$_var=''"
+    fi
+}
+
+probe_tcp() {
+    _ip=$1
+    _port=$2
+    if command -v nc >/dev/null 2>&1; then
+        nc -z -w 1 "$_ip" "$_port" >/dev/null 2>&1 && return 0
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 -c "import socket,sys; s=socket.socket(); s.settimeout(0.8); sys.exit(s.connect_ex((sys.argv[1], int(sys.argv[2]))))" "$_ip" "$_port" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+run_from_pc() {
+    token=$(printf '%s' "${1:-}" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9-')
+    [ -n "$token" ] || fail 'укажи код подключения (например XXXXX-XXXXX)'
+    command -v ssh >/dev/null 2>&1 || fail 'не найден ssh · установи OpenSSH и повтори'
+
+    gw=''
+    case $(uname -s 2>/dev/null || true) in
+        Darwin)
+            gw=$(route -n get default 2>/dev/null | awk '/gateway:/{print $2; exit}' || true)
+            ;;
+        *)
+            gw=$(ip -4 route show default 2>/dev/null | awk '{print $3; exit}' || true)
+            ;;
+    esac
+
+    candidates=''
+    for ip in "$gw" 192.168.1.1 192.168.2.1 192.168.3.1 192.168.0.1 192.168.31.1 192.168.8.1 192.168.10.1; do
+        case $ip in ''|*[!0-9.]*) continue ;; esac
+        case " $candidates " in
+            *" $ip "*) ;;
+            *) candidates="$candidates $ip" ;;
+        esac
+    done
+
+    found_ip=''
+    found_port=''
+    printf 'ищу роутер в локальной сети...\n'
+    for ip in $candidates; do
+        if probe_tcp "$ip" 22; then
+            found_ip=$ip
+            found_port=22
+            break
+        fi
+        if probe_tcp "$ip" 222; then
+            found_ip=$ip
+            found_port=222
+            break
+        fi
+    done
+
+    if [ -n "$found_ip" ]; then
+        printf 'найден роутер: %s (порт %s)\n' "$found_ip" "$found_port"
+        read_tty answer "нажми Enter для подключения или введи другой IP (например 192.168.2.1 или 192.168.1.1:222): "
+    else
+        printf 'роутер с открытым SSH не найден автоматически\n'
+        read_tty answer "введи IP роутера (например 192.168.2.1 или 192.168.1.1:222): "
+    fi
+
+    target_ip=$found_ip
+    target_port=$found_port
+    if [ -n "${answer:-}" ]; then
+        clean=$(printf '%s' "$answer" | tr -d ' \t\r\n')
+        case $clean in
+            *:*)
+                target_ip=${clean%:*}
+                target_port=${clean##*:}
+                ;;
+            *)
+                target_ip=$clean
+                [ -n "$target_port" ] || target_port=22
+                ;;
+        esac
+    fi
+
+    [ -n "$target_ip" ] || fail 'не указан IP-адрес роутера'
+    case $target_ip in *[!0-9.]*) fail 'некорректный IP-адрес роутера' ;; esac
+    port_arg "${target_port:-22}" || fail 'некорректный SSH-порт роутера'
+
+    printf 'подключаюсь к root@%s (порт %s) — если спросит пароль роутера, введи его:\n' "$target_ip" "$target_port"
+    remote_cmd="wget -qO /tmp/mf.sh '$INSTALL_URL' 2>/dev/null || curl -fsSL '$INSTALL_URL' -o /tmp/mf.sh; sh /tmp/mf.sh '$token'"
+    ssh -t -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p "$target_port" "root@$target_ip" "$remote_cmd"
+}
+
 detect_platform() {
     if [ -r /etc/openwrt_release ] && command -v uci >/dev/null 2>&1; then
         platform=openwrt
@@ -532,8 +643,22 @@ RC
             *) uci add_list dhcp.@dnsmasq[0].address="$dom" ;;
         esac
     done
+    if uci -q get dhcp.lan >/dev/null 2>&1; then
+        uci set dhcp.lan.ra='disabled'
+        uci set dhcp.lan.dhcpv6='disabled'
+        uci set dhcp.lan.ndp='disabled'
+    fi
     uci commit dhcp
+    /etc/init.d/odhcpd restart >/dev/null 2>&1 || true
     dnsmasq --test -C /dev/null --servers-file=/etc/dnsmasq.servers >/dev/null 2>&1
+
+    cur_tz=$(uci -q get system.@system[0].timezone || true)
+    if [ -z "$cur_tz" ] || [ "$cur_tz" = "UTC" ] || [ "$cur_tz" = "GMT0" ]; then
+        uci set system.@system[0].zonename='Europe/Moscow'
+        uci set system.@system[0].timezone='MSK-3'
+        uci commit system
+        /etc/init.d/system reload >/dev/null 2>&1 || true
+    fi
 
     for line in \
         "net.netfilter.nf_conntrack_tcp_timeout_established=3600" \
@@ -880,6 +1005,73 @@ kv_get() {
     printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n1
 }
 
+prompt_wifi_openwrt() {
+    [ "$platform" = openwrt ] || return 0
+    [ -t 0 ] || return 0
+    uci show wireless 2>/dev/null | grep -q '=wifi-iface' || return 0
+
+    cur_ssids=''
+    for iface in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+        mode=$(uci -q get wireless."$iface".mode || true)
+        if [ -z "$mode" ] || [ "$mode" = "ap" ]; then
+            s=$(uci -q get wireless."$iface".ssid || true)
+            if [ -n "$s" ]; then
+                case ",$cur_ssids," in
+                    *",$s,"*) ;;
+                    *) cur_ssids="${cur_ssids:+$cur_ssids, }$s" ;;
+                esac
+            fi
+        fi
+    done
+    [ -n "$cur_ssids" ] && printf '\nтекущий Wi-Fi: %s\n' "$cur_ssids"
+    read_tty yn "переименовать Wi-Fi и задать пароль (одно имя для 2.4 и 5 ГГц)? [y/N]: "
+    case ${yn:-n} in
+        y|Y|yes|YES|д|Д|да|ДА) ;;
+        *) return 0 ;;
+    esac
+
+    while :; do
+        read_tty w_ssid "новое имя сети Wi-Fi (1-32 символа, пусто чтобы пропустить): "
+        [ -n "$w_ssid" ] || return 0
+        if [ "${#w_ssid}" -le 32 ]; then
+            break
+        fi
+        printf 'имя сети слишком длинное (максимум 32 символа)\n' >&2
+    done
+
+    while :; do
+        read_tty w_key "пароль Wi-Fi (от 8 до 63 символов): "
+        if [ "${#w_key}" -ge 8 ] && [ "${#w_key}" -le 63 ]; then
+            break
+        fi
+        printf 'пароль должен быть от 8 до 63 символов\n' >&2
+    done
+
+    WIFI_NEW_SSID=$w_ssid
+    WIFI_NEW_KEY=$w_key
+}
+
+apply_wifi_openwrt() {
+    [ "$platform" = openwrt ] || return 0
+    [ -n "$WIFI_NEW_SSID" ] && [ -n "$WIFI_NEW_KEY" ] || return 0
+
+    for dev in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-device$/\1/p"); do
+        uci set wireless."$dev".disabled='0'
+    done
+    for iface in $(uci show wireless 2>/dev/null | sed -n "s/^wireless\.\([^.=]*\)=wifi-iface$/\1/p"); do
+        mode=$(uci -q get wireless."$iface".mode || true)
+        if [ -z "$mode" ] || [ "$mode" = "ap" ]; then
+            uci set wireless."$iface".ssid="$WIFI_NEW_SSID"
+            uci set wireless."$iface".encryption='psk2'
+            uci set wireless."$iface".key="$WIFI_NEW_KEY"
+            uci set wireless."$iface".disabled='0'
+        fi
+    done
+    uci commit wireless
+    printf 'Wi-Fi обновлён: «%s» (2.4 и 5 ГГц) · если связь переключилась, переподключись к новой сети\n' "$WIFI_NEW_SSID"
+    (sleep 2; wifi reload) </dev/null >/dev/null 2>&1 &
+}
+
 enroll() {
     raw_token=${1:-}
     token=$(printf '%s' "$raw_token" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z0-9-')
@@ -890,6 +1082,7 @@ enroll() {
 
     if [ "$platform" = openwrt ]; then
         [ ! -x /etc/init.d/revssh ] || fail 'роутер уже подключён к Megafort · открой его в боте'
+        prompt_wifi_openwrt
     else
         [ ! -x /opt/etc/init.d/S22revssh ] || fail 'роутер уже подключён к Megafort · открой его в боте'
     fi
@@ -973,9 +1166,10 @@ enroll() {
     fi
 
     disarm_rollback_timer
+    apply_wifi_openwrt
 
     printf '\n✅ готово! роутер «%s» подключён к Megafort\n' "$done_name"
-    printf 'открой в Telegram «🏠 мои роутеры» и проверь сайты с устройства в Wi-Fi роутера\n'
+    printf 'открой «🏠 мои роутеры» в Telegram или кабинете и проверь сайты с устройства в Wi-Fi роутера\n'
 }
 
 uninstall_router() {
@@ -1009,6 +1203,19 @@ uninstall_router() {
 }
 
 cmd=${1:-}
+if ! is_router_env; then
+    case "$cmd" in
+        [A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9]-[A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9][A-Za-z0-9])
+            run_from_pc "$cmd"
+            exit $?
+            ;;
+        enroll)
+            shift
+            run_from_pc "${1:-}"
+            exit $?
+            ;;
+    esac
+fi
 detect_platform
 
 case "$cmd" in

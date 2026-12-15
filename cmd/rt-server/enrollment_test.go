@@ -408,3 +408,48 @@ func TestEnrollmentSessionClaimStatusAndInstallScript(t *testing.T) {
 		t.Fatalf("old session should expire on reissue: %d %s", recStOld.Code, recStOld.Body)
 	}
 }
+
+func TestInstallScriptsServedAndLowerPortRangeAllowed(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "routers.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	keysPath := filepath.Join(dir, "keys")
+	cfg := enrollmentConfig{
+		Host: "home.example.org", Port: 4444, User: "megafort-tunnel",
+		HostKey: publicTestKey(t), AuthorizedKeys: keysPath, FirstPort: 22100, LastPort: 22199,
+	}
+	enroll, err := newEnrollments(cfg, st)
+	if err != nil {
+		t.Fatalf("newEnrollments(22100..22199): %v", err)
+	}
+	s := &server{st: st, cfg: &Config{AdminCode: "ADM", Enrollment: &cfg}, enroll: enroll}
+
+	reqSh := httptest.NewRequest(http.MethodGet, "/v1/install.sh", nil)
+	recSh := httptest.NewRecorder()
+	s.handleInstallScript(recSh, reqSh)
+	if recSh.Code != http.StatusOK || !strings.Contains(recSh.Header().Get("Content-Type"), "charset=utf-8") || recSh.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("install.sh headers mismatch: %d %v", recSh.Code, recSh.Header())
+	}
+	shBody := recSh.Body.String()
+	for _, want := range []string{"run_from_pc()", "prompt_wifi_openwrt()", "apply_wifi_openwrt()", "dhcp.lan.ra"} {
+		if !strings.Contains(shBody, want) {
+			t.Fatalf("install.sh missing %q", want)
+		}
+	}
+
+	reqPs := httptest.NewRequest(http.MethodGet, "/v1/install.ps1", nil)
+	recPs := httptest.NewRecorder()
+	s.handleInstallScriptPS1(recPs, reqPs)
+	if recPs.Code != http.StatusOK || recPs.Header().Get("Content-Type") != "text/plain; charset=utf-8" || recPs.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("install.ps1 headers mismatch: %d %v", recPs.Code, recPs.Header())
+	}
+	psBody := recPs.Body.String()
+	for _, want := range []string{"[string]$Token", "Test-TcpPort", "https://megafort.org/r"} {
+		if !strings.Contains(psBody, want) {
+			t.Fatalf("install.ps1 missing %q", want)
+		}
+	}
+}
