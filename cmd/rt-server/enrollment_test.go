@@ -1,17 +1,21 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 
@@ -450,6 +454,40 @@ func TestInstallScriptsServedAndLowerPortRangeAllowed(t *testing.T) {
 	for _, want := range []string{"[string]$Token", "Test-TcpPort", "https://megafort.org/r"} {
 		if !strings.Contains(psBody, want) {
 			t.Fatalf("install.ps1 missing %q", want)
+		}
+	}
+}
+
+func TestInstallScriptPS1Safety(t *testing.T) {
+	if bytes.HasPrefix(installScriptPS1, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatal("install.ps1 must not have UTF-8 BOM")
+	}
+	if !bytes.HasPrefix(installScriptPS1, []byte("param(")) {
+		t.Fatalf("install.ps1 must start with param(, got %q", installScriptPS1[:16])
+	}
+	for i, b := range installScriptPS1 {
+		if b >= 0x80 {
+			t.Fatalf("install.ps1 byte %d is non-ASCII: 0x%02x", i, b)
+		}
+	}
+	for _, line := range strings.Split(string(installScriptPS1), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "exit ") || trimmed == "exit" {
+			t.Fatalf("install.ps1 uses exit (%q) instead of return, which closes user PowerShell window", trimmed)
+		}
+	}
+	re := regexp.MustCompile(`_u '([^']+)'`)
+	matches := re.FindAllStringSubmatch(string(installScriptPS1), -1)
+	if len(matches) == 0 {
+		t.Fatal("expected base64-encoded UTF-8 messages in install.ps1")
+	}
+	for _, m := range matches {
+		raw, err := base64.StdEncoding.DecodeString(m[1])
+		if err != nil {
+			t.Fatalf("invalid base64 %q: %v", m[1], err)
+		}
+		if !utf8.Valid(raw) {
+			t.Fatalf("decoded message is not valid UTF-8: %q", m[1])
 		}
 	}
 }
