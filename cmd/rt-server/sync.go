@@ -106,7 +106,7 @@ func (s *server) handleRouterPrimary(w http.ResponseWriter, r *http.Request) {
 		}
 		s.st.Log(rc.ID, "admin", "primary", true, "ok", "auto")
 		rc.Preferred = ""
-		writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouterLocked(rc, true, true, false)}})
+		writeJSON(w, http.StatusOK, api.SyncResponse{Results: []api.SyncResult{s.syncRouterLocked(rc, false, true, false)}})
 		return
 	}
 	if rc.SubURL == "" {
@@ -388,12 +388,18 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 		res.Status = "same"
 		if !dry {
 			_ = s.st.SetNodesHash(rc.ID, hash)
+			if main := set.Main(); main != "" && main != rc.Primary {
+				_ = s.st.SetPrimary(rc.ID, main)
+			}
 		}
 	case dry:
 		res.Status = "changes"
 	default:
 		res.Status = "applied"
 		_ = s.st.SetNodesHash(rc.ID, hash)
+		if main := set.Main(); main != "" && main != rc.Primary {
+			_ = s.st.SetPrimary(rc.ID, main)
+		}
 		s.st.Log(rc.ID, "admin", "nodes", true, "ok", strings.Join(got.After, ",")+" main "+set.Main())
 	}
 	return res
