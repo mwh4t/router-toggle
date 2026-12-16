@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"router-toggle/internal/api"
@@ -30,10 +31,11 @@ type server struct {
 	st      *store.Store
 	locks   *routerLocks
 	limiter *auth.Limiter
-	tg      *notify.Telegram
-	reboots *cooldown
-	geo     *geosite.Index
-	enroll  *enrollments
+	tg         *notify.Telegram
+	reboots    *cooldown
+	geo        *geosite.Index
+	enroll     *enrollments
+	manifestMu sync.Mutex
 }
 
 type actor struct {
@@ -113,6 +115,8 @@ func main() {
 	mux.HandleFunc("/v1/resource-routes", s.handleResourceRoutes)
 	mux.HandleFunc("/v1/templates", s.handleTemplates)
 	mux.HandleFunc("/v1/templates/upload", s.handleTemplateUpload)
+	mux.HandleFunc("/v1/templates/manifest", s.handleTemplateManifest)
+	mux.HandleFunc("/v1/templates/sync-v2fly", s.handleTemplatesSyncV2Fly)
 	mux.HandleFunc("/v1/templates/apply", s.handleTemplateApply)
 	mux.HandleFunc("/v1/routers/sub", s.handleRouterSub)
 	mux.HandleFunc("/v1/sync", s.handleSync)

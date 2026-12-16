@@ -1,18 +1,24 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"router-toggle/internal/api"
 	"router-toggle/internal/router"
 	"router-toggle/internal/store"
 )
+
+const templateManifest = "router-dns-manifest.json"
 
 // эталоны маршрутизации
 var templateFirmware = map[string]string{
@@ -69,7 +75,95 @@ func (s *server) templatesInfo() api.TemplatesResponse {
 		}
 		out.Templates = append(out.Templates, info)
 	}
+	if s.cfg.ManifestPath != "" {
+		if data, err := os.ReadFile(s.cfg.ManifestPath); err == nil {
+			info := &api.TemplateInfo{
+				Name:     templateManifest,
+				Firmware: "manifest",
+				Size:     len(data),
+				Lines:    strings.Count(string(data), "\n"),
+			}
+			if st, err := os.Stat(s.cfg.ManifestPath); err == nil {
+				info.UpdatedAt = st.ModTime().UTC()
+			}
+			out.Manifest = info
+		}
+	}
 	return out
+}
+
+func (s *server) handleTemplateManifest(w http.ResponseWriter, r *http.Request) {
+	var req api.StatusRequest
+	if !s.decode(w, r, &req) || !s.adminOnly(w, r, req.Code) {
+		return
+	}
+	data, err := os.ReadFile(s.cfg.ManifestPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusNotFound, api.ErrorResponse{
+				Code:    api.ErrTemplateInvalid,
+				Message: "манифест ещё не загружен",
+			})
+			return
+		}
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	var updatedAt time.Time
+	if st, err := os.Stat(s.cfg.ManifestPath); err == nil {
+		updatedAt = st.ModTime().UTC()
+	}
+	writeJSON(w, http.StatusOK, api.ManifestResponse{
+		Name:      templateManifest,
+		Content:   string(data),
+		UpdatedAt: updatedAt,
+	})
+}
+
+func validateManifestJSON(content string) error {
+	var parsed struct {
+		DNSUpstream string            `json:"dns_upstream"`
+		Groups      []json.RawMessage `json:"groups"`
+	}
+	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
+		return fmt.Errorf("не JSON: %w", err)
+	}
+	if strings.TrimSpace(parsed.DNSUpstream) == "" {
+		return errors.New("не указан dns_upstream")
+	}
+	if len(parsed.Groups) == 0 {
+		return errors.New("пустой список groups")
+	}
+	return nil
+}
+
+func (s *server) runDNSSync(timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.cfg.DNSSyncBin, args...)
+	out, err := cmd.CombinedOutput()
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text != "" {
+			return text, fmt.Errorf("%w: %s", err, text)
+		}
+		return text, err
+	}
+	return text, nil
+}
+
+func extractSyncSummary(out string) string {
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "dlc_categories=") {
+			return line
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) > 0 {
+		return strings.TrimSpace(lines[len(lines)-1])
+	}
+	return ""
 }
 
 // прошлая версия остаётся рядом с .prev
@@ -79,6 +173,10 @@ func (s *server) handleTemplateUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	content := strings.ReplaceAll(req.Content, "\r\n", "\n")
+	if req.Name == templateManifest {
+		s.uploadManifest(w, content)
+		return
+	}
 	if err := router.ValidateTemplate(req.Name, content); err != nil {
 		writeJSON(w, http.StatusBadRequest, api.ErrorResponse{
 			Code:    api.ErrTemplateInvalid,
@@ -92,6 +190,97 @@ func (s *server) handleTemplateUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	s.st.Log(0, "admin", "template_upload", true, "ok", req.Name)
 	writeJSON(w, http.StatusOK, s.templatesInfo())
+}
+
+func (s *server) uploadManifest(w http.ResponseWriter, content string) {
+	if err := validateManifestJSON(content); err != nil {
+		writeJSON(w, http.StatusBadRequest, api.ErrorResponse{
+			Code:    api.ErrTemplateInvalid,
+			Message: api.Message(api.ErrTemplateInvalid) + " " + err.Error(),
+		})
+		return
+	}
+	s.manifestMu.Lock()
+	defer s.manifestMu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(s.cfg.ManifestPath), 0o700); err != nil {
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	tmpPath := s.cfg.ManifestPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(content), 0o600); err != nil {
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if out, err := s.runDNSSync(30*time.Second, "--manifest", tmpPath, "--no-download", "--plan", "--force"); err != nil {
+		msg := err.Error()
+		if len(msg) > 240 {
+			msg = msg[:240]
+		}
+		_ = out
+		writeJSON(w, http.StatusBadRequest, api.ErrorResponse{
+			Code:    api.ErrTemplateInvalid,
+			Message: api.Message(api.ErrTemplateInvalid) + " " + msg,
+		})
+		return
+	}
+
+	prevPath := s.cfg.ManifestPath + ".prev"
+	oldData, oldErr := os.ReadFile(s.cfg.ManifestPath)
+	if oldErr == nil {
+		if err := os.WriteFile(prevPath, oldData, 0o600); err != nil {
+			writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+			return
+		}
+	}
+	if err := os.Rename(tmpPath, s.cfg.ManifestPath); err != nil {
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+	cleanupTmp = false
+
+	out, err := s.runDNSSync(30*time.Second, "--no-download", "--apply", "--force", "--no-notify")
+	if err != nil {
+		if oldErr == nil {
+			_ = os.WriteFile(s.cfg.ManifestPath, oldData, 0o600)
+		}
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
+		return
+	}
+
+	summary := extractSyncSummary(out)
+	s.st.Log(0, "admin", "template_upload", true, "ok", templateManifest)
+	resp := s.templatesInfo()
+	resp.Summary = summary
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *server) handleTemplatesSyncV2Fly(w http.ResponseWriter, r *http.Request) {
+	var req api.StatusRequest
+	if !s.decode(w, r, &req) || !s.adminOnly(w, r, req.Code) {
+		return
+	}
+	s.manifestMu.Lock()
+	defer s.manifestMu.Unlock()
+
+	out, err := s.runDNSSync(90*time.Second, "--apply", "--no-notify")
+	if err != nil {
+		s.st.Log(0, "admin", "v2fly_sync", true, "error", err.Error())
+		writeError(w, http.StatusBadGateway, api.ErrInternal, err)
+		return
+	}
+	summary := extractSyncSummary(out)
+	s.st.Log(0, "admin", "v2fly_sync", true, "ok", summary)
+	resp := s.templatesInfo()
+	resp.Summary = summary
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *server) saveTemplate(name, content string) error {

@@ -22,6 +22,8 @@ type Config struct {
 	GeositePath string `json:"geosite_path"`
 
 	TemplatesDir    string                    `json:"templates_dir"`     // эталоны маршрутизации
+	ManifestPath    string                    `json:"manifest_path"`     // манифест маршрутизации
+	DNSSyncBin      string                    `json:"dns_sync_bin"`      // сборщик эталонов из манифеста
 	HostsMark       string                    `json:"hosts_mark"`        // хосты панели для роутеров
 	RouterHosts     []string                  `json:"router_hosts"`      // обычные ноды без метки
 	ResourceHosts   []string                  `json:"resource_hosts"`    // дополнительные хосты только для привязок
@@ -60,6 +62,12 @@ func LoadConfig(path string) (*Config, []byte, error) {
 	}
 	if c.TemplatesDir == "" {
 		c.TemplatesDir = "/etc/router-toggle/templates"
+	}
+	if c.ManifestPath == "" {
+		c.ManifestPath = "/etc/router-toggle/router-dns-manifest.json"
+	}
+	if c.DNSSyncBin == "" {
+		c.DNSSyncBin = "/usr/local/bin/rt-dns-sync"
 	}
 	if c.HostsMark == "" {
 		c.HostsMark = "· Роутер"

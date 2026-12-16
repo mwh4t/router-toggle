@@ -203,6 +203,14 @@ type TemplateInfo struct {
 
 type TemplatesResponse struct {
 	Templates []TemplateInfo `json:"templates"`
+	Manifest  *TemplateInfo  `json:"manifest,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+}
+
+type ManifestResponse struct {
+	Name      string    `json:"name"`
+	Content   string    `json:"content"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type TemplateUploadRequest struct {
