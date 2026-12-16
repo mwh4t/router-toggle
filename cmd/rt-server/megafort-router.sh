@@ -1049,7 +1049,7 @@ prompt_wifi_openwrt() {
 
     WIFI_NEW_SSID=$w_ssid
     WIFI_NEW_KEY=$w_key
-    printf 'ок, Wi-Fi «%s» применится в самом конце после завершения настройки (сейчас связь не прервётся)\n' "$WIFI_NEW_SSID"
+    printf 'ок, Wi-Fi «%s» применится в самом конце после завершения настройки (сейчас связь не прервётся · к роутеру можно подключаться как по Wi-Fi, так и по кабелю/патчкорду)\n' "$WIFI_NEW_SSID"
 }
 
 apply_wifi_openwrt() {
@@ -1069,7 +1069,7 @@ apply_wifi_openwrt() {
         fi
     done
     uci commit wireless
-    printf '\n📶 обновляю Wi-Fi на «%s» (2.4 и 5 ГГц) через 3 сек · переподключи устройства к новой сети с заданным паролем\n' "$WIFI_NEW_SSID"
+    printf '\n📶 обновляю Wi-Fi на «%s» (2.4 и 5 ГГц) через 3 сек · если сидишь по Wi-Fi, переподключи устройства к новой сети с заданным паролем (по кабелю/патчкорду связь сохранится)\n' "$WIFI_NEW_SSID"
     (sleep 3; wifi reload) </dev/null >/dev/null 2>&1 &
 }
 
@@ -1172,7 +1172,7 @@ enroll() {
     apply_wifi_openwrt
 
     printf '\n✅ готово! роутер «%s» подключён к Megafort\n' "$done_name"
-    printf 'открой «🏠 мои роутеры» в Telegram или кабинете и проверь сайты с устройства в Wi-Fi роутера\n'
+    printf 'открой «🏠 мои роутеры» в Telegram или кабинете и проверь сайты с устройства, подключённого к роутеру по Wi-Fi или кабелю (патчкорду)\n'
 }
 
 uninstall_router() {
