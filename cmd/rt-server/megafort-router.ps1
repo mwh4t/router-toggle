@@ -92,7 +92,7 @@ if (-not $targetIp -or $targetPort -lt 1 -or $targetPort -gt 65535) {
     exit 1
 }
 
-Write-Host ("подключаюсь к root@{0} (порт {1}) — если спросит пароль роутера, введи его:" -f $targetIp, $targetPort)
-$remoteCmd = "wget -qO /tmp/mf.sh https://megafort.org/r 2>/dev/null || curl -fsSL https://megafort.org/r -o /tmp/mf.sh; sh /tmp/mf.sh $clean"
-& ssh -t -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p $targetPort ("root@{0}" -f $targetIp) $remoteCmd
+Write-Host ("подключаюсь к root@{0} (порт {1}) · если спросит пароль роутера, введи его:" -f $targetIp, $targetPort)
+$remoteCmd = "if wget -qO /tmp/mf.sh https://megafort.org/r 2>/dev/null || curl -fsSL https://megafort.org/r -o /tmp/mf.sh; then [ -s /tmp/mf.sh ] && sh /tmp/mf.sh $clean || { echo 'ошибка: установщик скачался пустым' >&2; exit 1; }; else echo 'не удалось скачать установщик с роутера · проверь интернет на роутере' >&2; exit 1; fi"
+& ssh -t -o StrictHostKeyChecking=no -o UserKnownHostsFile=NUL -o ConnectTimeout=10 -p $targetPort ("root@{0}" -f $targetIp) $remoteCmd
 exit $LASTEXITCODE

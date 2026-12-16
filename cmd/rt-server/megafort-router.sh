@@ -116,9 +116,9 @@ run_from_pc() {
     case $target_ip in *[!0-9.]*) fail 'некорректный IP-адрес роутера' ;; esac
     port_arg "${target_port:-22}" || fail 'некорректный SSH-порт роутера'
 
-    printf 'подключаюсь к root@%s (порт %s) — если спросит пароль роутера, введи его:\n' "$target_ip" "$target_port"
-    remote_cmd="wget -qO /tmp/mf.sh '$INSTALL_URL' 2>/dev/null || curl -fsSL '$INSTALL_URL' -o /tmp/mf.sh; sh /tmp/mf.sh '$token'"
-    ssh -t -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -p "$target_port" "root@$target_ip" "$remote_cmd"
+    printf 'подключаюсь к root@%s (порт %s) · если спросит пароль роутера, введи его:\n' "$target_ip" "$target_port"
+    remote_cmd="if wget -qO /tmp/mf.sh '$INSTALL_URL' 2>/dev/null || curl -fsSL '$INSTALL_URL' -o /tmp/mf.sh; then [ -s /tmp/mf.sh ] && sh /tmp/mf.sh '$token' || { echo 'ошибка: установщик скачался пустым' >&2; exit 1; }; else echo 'не удалось скачать установщик с роутера · проверь интернет на роутере' >&2; exit 1; fi"
+    ssh -t -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -p "$target_port" "root@$target_ip" "$remote_cmd"
 }
 
 detect_platform() {
@@ -1049,6 +1049,7 @@ prompt_wifi_openwrt() {
 
     WIFI_NEW_SSID=$w_ssid
     WIFI_NEW_KEY=$w_key
+    printf 'ок, Wi-Fi «%s» применится в самом конце после завершения настройки (сейчас связь не прервётся)\n' "$WIFI_NEW_SSID"
 }
 
 apply_wifi_openwrt() {
@@ -1068,8 +1069,8 @@ apply_wifi_openwrt() {
         fi
     done
     uci commit wireless
-    printf 'Wi-Fi обновлён: «%s» (2.4 и 5 ГГц) · если связь переключилась, переподключись к новой сети\n' "$WIFI_NEW_SSID"
-    (sleep 2; wifi reload) </dev/null >/dev/null 2>&1 &
+    printf '\n📶 обновляю Wi-Fi на «%s» (2.4 и 5 ГГц) через 3 сек · переподключи устройства к новой сети с заданным паролем\n' "$WIFI_NEW_SSID"
+    (sleep 3; wifi reload) </dev/null >/dev/null 2>&1 &
 }
 
 enroll() {
@@ -1082,6 +1083,8 @@ enroll() {
 
     if [ "$platform" = openwrt ]; then
         [ ! -x /etc/init.d/revssh ] || fail 'роутер уже подключён к Megafort · открой его в боте'
+        conflicts=$(detect_conflicts)
+        [ "$conflicts" = "none" ] || fail "обнаружены конфликтующие сервисы ($conflicts) · останови и удали их перед установкой Megafort, иначе маршрутизация сломается"
         prompt_wifi_openwrt
     else
         [ ! -x /opt/etc/init.d/S22revssh ] || fail 'роутер уже подключён к Megafort · открой его в боте'

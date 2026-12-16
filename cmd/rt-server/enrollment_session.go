@@ -473,6 +473,13 @@ func (s *server) handleEnrollmentComplete(w http.ResponseWriter, r *http.Request
 	}
 	e.mu.Unlock()
 
+	if created && s.tg != nil {
+		s.tg.Send(
+			fmt.Sprintf("enroll:%d", rc.TunnelPort),
+			fmt.Sprintf("🆕 самоподключение роутера: %s (%s, порт %d, owner=%s)", rc.DisplayName, rc.Firmware, rc.TunnelPort, rc.Owner),
+		)
+	}
+
 	info := routerInfo(rc, actor{admin: true})
 	writeCompleteOK(w, r, rc.ID, rc.DisplayName, &info, created)
 }
