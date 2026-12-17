@@ -106,6 +106,7 @@ func main() {
 	mux.HandleFunc("/v1/reboot", s.handleReboot)
 	mux.HandleFunc("/v1/check", s.handleCheck)
 	mux.HandleFunc("/v1/routers/add", s.handleAddRouter)
+	mux.HandleFunc("/v1/routers/delete", s.handleDeleteRouter)
 	mux.HandleFunc("/v1/routers/rename", s.handleRename)
 	mux.HandleFunc("/v1/routers/code", s.handleRouterCode)
 	mux.HandleFunc("/v1/domains", s.handleDomains)
@@ -745,7 +746,7 @@ func stateResponse(info api.RouterInfo, op string, value bool, readAt time.Time,
 func routerInfo(rc store.Router, a actor) api.RouterInfo {
 	if a.admin {
 		info := api.RouterInfo{ID: rc.ID, Name: rc.Name, Firmware: rc.Firmware, DisplayName: rc.DisplayName,
-			SelfEnrolled: rc.TunnelKey != "",
+			TunnelPort: rc.TunnelPort, SelfEnrolled: rc.TunnelKey != "",
 			Owner: rc.Owner, Access: rc.Access, Primary: strings.TrimPrefix(rc.Primary, nodes.TagPrefix),
 			Preferred: strings.TrimPrefix(rc.Preferred, nodes.TagPrefix)}
 		if rc.SubURL != "" {

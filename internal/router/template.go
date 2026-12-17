@@ -108,6 +108,9 @@ func (Keenetic) PlanTemplate(r Runner, template string, _ Expander) (*Plan, erro
 			return nil, err
 		}
 	}
+	if updated, err = keeneticSetGamingDomains(updated, games); err != nil {
+		return nil, err
+	}
 	updated, err = keeneticResourceRules(text, updated, nil)
 	if err != nil {
 		return nil, err
@@ -132,6 +135,9 @@ func (Keenetic) PlanTemplate(r Runner, template string, _ Expander) (*Plan, erro
 			if contains(ports, keeneticUDPRangeDash) != games {
 				return fmt.Errorf("диапазон %s не в прежнем состоянии", keeneticUDPRangeDash)
 			}
+			if keeneticHasGamingDomains(content) != games {
+				return fmt.Errorf("домены gaming в %s не в прежнем состоянии", keeneticRoutingPath)
+			}
 			if nodesOn {
 				return keeneticCheckBalancer(content, balancers)
 			}
@@ -150,11 +156,16 @@ func (OpenWrt) PlanTemplate(r Runner, template string, expand Expander) (*Plan, 
 	entries := openwrtDomains(text)
 	head, _ := splitSection(template)
 	currentHead, _ := splitSection(text)
-	_, resourceDomains, err := splitResourceDNS(currentHead)
+	withoutRes, resourceDomains, err := splitResourceDNS(currentHead)
 	if err != nil {
 		return nil, err
 	}
-	updated, err := openwrtWithUser(openwrtResourceDNS(head, resourceDomains), entries, expand)
+	_, gamingOn, err := splitGamingDNS(withoutRes)
+	if err != nil {
+		return nil, err
+	}
+	newHead := openwrtGamingDNS(openwrtResourceDNS(head, resourceDomains), gamingOn)
+	updated, err := openwrtWithUser(newHead, entries, expand)
 	if err != nil {
 		return nil, err
 	}

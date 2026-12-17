@@ -134,6 +134,7 @@ type RouterInfo struct {
 	Name         string `json:"name"`
 	Firmware     string `json:"firmware"`
 	DisplayName  string `json:"display_name,omitempty"` // только админу
+	TunnelPort   int    `json:"tunnel_port,omitempty"`  // только админу
 	SelfEnrolled bool   `json:"self_enrolled,omitempty"`
 
 	Owner     string  `json:"owner,omitempty"`
@@ -141,6 +142,23 @@ type RouterInfo struct {
 	SubHash   string  `json:"sub_hash,omitempty"` // сверка без самой ссылки
 	Primary   string  `json:"primary,omitempty"`
 	Preferred string  `json:"preferred,omitempty"`
+}
+
+type DeleteRouterRequest struct {
+	Code      string `json:"code"`
+	RouterID  int    `json:"router_id,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	Uninstall bool   `json:"uninstall,omitempty"`
+}
+
+type DeleteRouterResponse struct {
+	OK          bool   `json:"ok"`
+	RouterID    int    `json:"router_id"`
+	RevokedPort int    `json:"revoked_port"`
+	Uninstalled bool   `json:"uninstalled"`
+	Warning     string `json:"warning,omitempty"`
+	ManualCmd   string `json:"manual_cmd,omitempty"`
 }
 
 // пустая primary возвращает выбор по замеру, иначе нода становится приоритетной

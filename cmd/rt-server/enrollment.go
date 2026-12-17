@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -22,6 +23,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"router-toggle/internal/api"
+	"router-toggle/internal/nodes"
 	"router-toggle/internal/router"
 	"router-toggle/internal/sshconn"
 	"router-toggle/internal/store"
@@ -390,10 +392,29 @@ func (s *server) finishPending(owner string, limit, port int, subURL string) (st
 	}()
 
 	rc.SubURL = strings.TrimSpace(subURL)
-	set, err := s.fetch(rc, rc.SubURL)
+	set, targets, err := s.subscription(rc, rc.SubURL)
 	if err != nil {
 		log.Printf("подключение роутеров: finish port=%d (pairing_subscription): %v", port, err)
 		return store.Router{}, false, http.StatusBadRequest, "pairing_subscription", nil
+	}
+	if defaultHost := s.defaultAIHost(targets); defaultHost != "" {
+		if defaults := nodes.DefaultAIResourceRoutes(defaultHost, targets); len(defaults) > 0 {
+			nextRoutes := maps.Clone(rc.ResourceRoutes)
+			if nextRoutes == nil {
+				nextRoutes = make(map[string]string, len(defaults))
+			}
+			for key, host := range defaults {
+				if _, exists := nextRoutes[key]; !exists {
+					nextRoutes[key] = host
+				}
+			}
+			rc.ResourceRoutes = nextRoutes
+			set.ResourceRoutes = nodes.ResolveResourceRoutesWith(rc.ResourceRoutes, targets, s.geo.ExpandXray)
+		}
+	}
+	if main := set.Main(); main != "" {
+		rc.Primary = main
+		set.Primary = main
 	}
 	client, ctrl, err := s.connect(rc)
 	if err != nil {
@@ -515,24 +536,28 @@ func (s *server) handleEnrollmentFinish(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"router": routerInfo(rc, actor{admin: true}), "created": created})
 }
 
-func (s *server) handleEnrollmentRevoke(w http.ResponseWriter, r *http.Request) {
-	var req enrollmentRequest
-	if !s.decodeLimit(w, r, &req, 8192) || !s.adminOnly(w, r, req.Code) {
-		return
+func (s *server) defaultAIHost(targets map[string]nodes.Node) string {
+	if _, ok := targets[nodes.DefaultAIResourceHost]; ok && contains(s.cfg.ResourceHosts, nodes.DefaultAIResourceHost) {
+		return nodes.DefaultAIResourceHost
 	}
-	if s.enroll == nil {
-		enrollmentError(w, http.StatusServiceUnavailable, "pairing_unavailable")
-		return
+	for _, host := range s.cfg.ResourceHosts {
+		if _, ok := targets[host]; ok {
+			return host
+		}
 	}
-	if !panelIDRe.MatchString(req.Owner) || (req.RouterID <= 0 && req.Port <= 0) {
+	return ""
+}
+
+func (s *server) deleteRouter(w http.ResponseWriter, req api.DeleteRouterRequest) {
+	if req.Owner != "" && !panelIDRe.MatchString(req.Owner) {
 		enrollmentError(w, http.StatusBadRequest, "pairing_invalid")
 		return
 	}
-	e := s.enroll
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.expire(time.Now())
-	routers, err := e.st.Routers()
+	if req.RouterID <= 0 && req.Port <= 0 {
+		enrollmentError(w, http.StatusBadRequest, "pairing_invalid")
+		return
+	}
+	routers, err := s.st.Routers()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
 		return
@@ -549,16 +574,46 @@ func (s *server) handleEnrollmentRevoke(w http.ResponseWriter, r *http.Request) 
 			break
 		}
 	}
-	if !found || target.Owner != req.Owner {
+	if !found || (req.Owner != "" && target.Owner != req.Owner) {
 		enrollmentError(w, http.StatusNotFound, "pairing_not_found")
 		return
 	}
-	if target.TunnelKey == "" {
-		enrollmentError(w, http.StatusConflict, "pairing_unavailable")
-		return
+	if s.locks != nil {
+		if !s.locks.acquire(target.ID) {
+			writeError(w, http.StatusConflict, api.ErrRouterBusy, nil)
+			return
+		}
+		defer s.locks.release(target.ID)
 	}
-	delete(e.pending, target.TunnelPort)
-	if err := e.st.DeleteRouter(target.ID); err != nil {
+	if refreshed, err := s.st.Router(target.ID); err == nil {
+		if req.Owner != "" && refreshed.Owner != req.Owner {
+			enrollmentError(w, http.StatusNotFound, "pairing_not_found")
+			return
+		}
+		target = refreshed
+	}
+
+	uninstalled := false
+	warning := ""
+	if req.Uninstall {
+		client, _, connErr := s.connect(target)
+		if connErr != nil {
+			warning = "роутер не ответил, отвязан только из панели"
+			log.Printf("удаление роутера: id=%d connect: %v", target.ID, connErr)
+		} else {
+			unErr := router.Uninstall(client, target.Firmware)
+			_ = client.Close()
+			if unErr != nil {
+				warning = "не удалось очистить роутер, отвязан только из панели"
+				log.Printf("удаление роутера: id=%d uninstall: %v", target.ID, unErr)
+			} else {
+				uninstalled = true
+				time.Sleep(500 * time.Millisecond)
+			}
+		}
+	}
+
+	if err := s.st.DeleteRouter(target.ID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			enrollmentError(w, http.StatusNotFound, "pairing_not_found")
 			return
@@ -566,15 +621,61 @@ func (s *server) handleEnrollmentRevoke(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
 		return
 	}
-	if err := e.writeKeys(time.Now()); err != nil {
-		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
-		return
+	if s.enroll != nil {
+		e := s.enroll
+		e.mu.Lock()
+		delete(e.pending, target.TunnelPort)
+		var keyErr error
+		if target.TunnelKey != "" {
+			keyErr = e.writeKeys(time.Now())
+		}
+		e.mu.Unlock()
+		if keyErr != nil {
+			writeError(w, http.StatusInternalServerError, api.ErrInternal, keyErr)
+			return
+		}
 	}
 	killTunnelSession(target.TunnelPort)
-	e.st.Log(target.ID, "owner", "revoke", false, "ok", strconv.Itoa(target.TunnelPort))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":           true,
-		"revoked_port": target.TunnelPort,
-		"router_id":    target.ID,
+	who := "admin"
+	if req.Owner != "" {
+		who = "owner"
+	}
+	result := "ok"
+	if req.Uninstall && !uninstalled {
+		result = "offline_unlink"
+	}
+	s.st.Log(target.ID, who, "delete", req.Uninstall, result, strconv.Itoa(target.TunnelPort))
+	writeJSON(w, http.StatusOK, api.DeleteRouterResponse{
+		OK:          true,
+		RouterID:    target.ID,
+		RevokedPort: target.TunnelPort,
+		Uninstalled: uninstalled,
+		Warning:     warning,
+		ManualCmd:   router.ManualUninstallCmd(target.Firmware),
+	})
+}
+
+func (s *server) handleDeleteRouter(w http.ResponseWriter, r *http.Request) {
+	var req api.DeleteRouterRequest
+	if !s.decodeLimit(w, r, &req, 8192) || !s.adminOnly(w, r, req.Code) {
+		return
+	}
+	s.deleteRouter(w, req)
+}
+
+func (s *server) handleEnrollmentRevoke(w http.ResponseWriter, r *http.Request) {
+	var req enrollmentRequest
+	if !s.decodeLimit(w, r, &req, 8192) || !s.adminOnly(w, r, req.Code) {
+		return
+	}
+	if !panelIDRe.MatchString(req.Owner) {
+		enrollmentError(w, http.StatusBadRequest, "pairing_invalid")
+		return
+	}
+	s.deleteRouter(w, api.DeleteRouterRequest{
+		Code:     req.Code,
+		RouterID: req.RouterID,
+		Port:     req.Port,
+		Owner:    req.Owner,
 	})
 }

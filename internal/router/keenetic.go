@@ -16,7 +16,10 @@ const (
 
 	keeneticUDPRangeColon = "27000:27100" // формат port_proxying.lst
 	keeneticUDPRangeDash  = "27000-27100" // формат 05_routing.json
+	keeneticGamingRuleTag = "rt-gaming-domains"
 )
+
+var keeneticGamingDomains = []string{"ext:geosite_v2fly.dat:faceit", "domain:faceittracker.net"}
 
 // список портов в правиле vless-reality/udp
 var keeneticUDPPortRe = regexp.MustCompile(
@@ -91,6 +94,10 @@ func (k Keenetic) Plan(r Runner, op Op, value bool) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	newRouting, err = keeneticSetGamingDomains(newRouting, value)
+	if err != nil {
+		return nil, err
+	}
 	if newRouting != routing {
 		plan.Changes = append(plan.Changes, FileChange{
 			Path:    keeneticRoutingPath,
@@ -106,6 +113,9 @@ func (k Keenetic) Plan(r Runner, op Op, value bool) (*Plan, error) {
 				}
 				if contains(ports, keeneticUDPRangeDash) != value {
 					return fmt.Errorf("диапазон %s не в ожидаемом состоянии", keeneticUDPRangeDash)
+				}
+				if keeneticHasGamingDomains(content) != value {
+					return fmt.Errorf("домены gaming в %s не в ожидаемом состоянии", keeneticRoutingPath)
 				}
 				return nil
 			},
@@ -176,4 +186,98 @@ func keeneticSetPort(routing, value string, enable bool) (string, error) {
 	ports := toggleInList(splitAndTrim(portsRaw), value, enable)
 	replacement := prefix + strings.Join(ports, ",") + suffix
 	return routing[:loc[0]] + replacement + routing[loc[1]:], nil
+}
+
+func keeneticHasGamingDomains(routing string) bool {
+	spans, err := routingRules(routing)
+	if err != nil {
+		return false
+	}
+	for _, s := range spans {
+		if s.rule.RuleTag != keeneticGamingRuleTag {
+			continue
+		}
+		for _, want := range keeneticGamingDomains {
+			if !contains(s.rule.Domain, want) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func keeneticSetGamingDomains(routing string, enable bool) (string, error) {
+	spans, err := routingRules(routing)
+	if err != nil {
+		return "", err
+	}
+	gamingIdx, anchorIdx, fallbackIdx := -1, -1, -1
+	for i, s := range spans {
+		if s.rule.RuleTag == keeneticGamingRuleTag {
+			gamingIdx = i
+			continue
+		}
+		if s.rule.RuleTag == "" && (s.rule.OutboundTag == keeneticMainTag || s.rule.BalancerTag == keeneticMainTag) {
+			if fallbackIdx == -1 {
+				fallbackIdx = i
+			}
+			if anchorIdx == -1 && len(s.rule.Domain) > 0 {
+				anchorIdx = i
+			}
+		}
+	}
+	if anchorIdx == -1 {
+		anchorIdx = fallbackIdx
+	}
+
+	if !enable {
+		if gamingIdx == -1 {
+			return routing, nil
+		}
+		if gamingIdx > 0 {
+			return routing[:spans[gamingIdx-1].end] + routing[spans[gamingIdx].end:], nil
+		}
+		if len(spans) > 1 {
+			return routing[:spans[0].start] + routing[spans[1].start:], nil
+		}
+		return "", fmt.Errorf("%w: нельзя удалить единственное правило в %s", ErrUnknownFormat, keeneticRoutingPath)
+	}
+
+	if anchorIdx == -1 {
+		return "", fmt.Errorf("%w: нет основного правила %s в %s", ErrUnknownFormat, keeneticMainTag, keeneticRoutingPath)
+	}
+	tagKey := "outboundTag"
+	if spans[anchorIdx].rule.BalancerTag == keeneticMainTag {
+		tagKey = "balancerTag"
+	}
+	var b strings.Builder
+	b.WriteString(`{ "type": "field", "ruleTag": "`)
+	b.WriteString(keeneticGamingRuleTag)
+	b.WriteString(`", "inboundTag": ["redirect", "tproxy"], "`)
+	b.WriteString(tagKey)
+	b.WriteString(`": "`)
+	b.WriteString(keeneticMainTag)
+	b.WriteString(`", "domain": [`)
+	for i, d := range keeneticGamingDomains {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		b.WriteString(`"`)
+		b.WriteString(d)
+		b.WriteString(`"`)
+	}
+	b.WriteString(`] }`)
+	ruleText := b.String()
+
+	if gamingIdx >= 0 {
+		return routing[:spans[gamingIdx].start] + ruleText + routing[spans[gamingIdx].end:], nil
+	}
+	lineStart := strings.LastIndexByte(routing[:spans[anchorIdx].start], '\n') + 1
+	indent := routing[lineStart:spans[anchorIdx].start]
+	if strings.TrimSpace(indent) != "" {
+		indent = "      "
+	}
+	at := spans[anchorIdx].start
+	return routing[:at] + ruleText + ",\n" + indent + routing[at:], nil
 }

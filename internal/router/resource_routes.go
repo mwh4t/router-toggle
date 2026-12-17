@@ -224,7 +224,11 @@ func openwrtResourceDNS(head, domains []string) []string {
 
 func openwrtWithResourceDNS(text string, routes []nodes.ResourceRoute) (string, error) {
 	head, user := splitSection(text)
-	base, _, err := splitResourceDNS(head)
+	withoutRes, _, err := splitResourceDNS(head)
+	if err != nil {
+		return "", err
+	}
+	base, gamingOn, err := splitGamingDNS(withoutRes)
 	if err != nil {
 		return "", err
 	}
@@ -243,7 +247,7 @@ func openwrtWithResourceDNS(text string, routes []nodes.ResourceRoute) (string, 
 			}
 		}
 	}
-	lines := openwrtResourceDNS(base, domains)
+	lines := openwrtGamingDNS(openwrtResourceDNS(base, domains), gamingOn)
 	if user != nil {
 		lines = append(append(lines, userSection), user...)
 	}

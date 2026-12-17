@@ -7,6 +7,19 @@ import (
 	"testing"
 )
 
+func TestDefaultAIResourceRoutes(t *testing.T) {
+	targets := map[string]Node{
+		DefaultAIResourceHost: {Address: DefaultAIResourceHost},
+	}
+	got := DefaultAIResourceRoutes(DefaultAIResourceHost, targets)
+	if len(got) != 3 || got[GeminiResource] != DefaultAIResourceHost || got[ChatGPTResource] != DefaultAIResourceHost || got[ClaudeResource] != DefaultAIResourceHost {
+		t.Fatalf("unexpected default AI routes: %#v", got)
+	}
+	if missing := DefaultAIResourceRoutes("missing.example.org", targets); missing != nil {
+		t.Fatalf("expected nil when host missing, got %#v", missing)
+	}
+}
+
 const (
 	linkFI = "vless://3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90@fi1.example.org:443?encryption=none&type=xhttp" +
 		"&path=%2Fmwh4t&mode=auto&security=reality&sni=cdn-fi1.example.org&fp=firefox" +

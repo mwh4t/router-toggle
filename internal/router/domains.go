@@ -393,13 +393,21 @@ func serversTarget(head []string) string {
 	count := map[string]int{}
 	best, max := defaultTarget, 0
 	for _, l := range head {
-		m := serverLineRe.FindStringSubmatch(strings.TrimSpace(l))
-		if m == nil {
+		l = strings.TrimSpace(l)
+		if !strings.HasPrefix(l, "server=/") {
 			continue
 		}
-		count[m[2]]++
-		if count[m[2]] > max {
-			best, max = m[2], count[m[2]]
+		slash := strings.LastIndexByte(l, '/')
+		if slash <= len("server=/") || slash == len(l)-1 {
+			continue
+		}
+		target := l[slash+1:]
+		if strings.ContainsAny(target, " \t") {
+			continue
+		}
+		count[target]++
+		if count[target] > max {
+			best, max = target, count[target]
 		}
 	}
 	return best

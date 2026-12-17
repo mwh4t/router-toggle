@@ -70,6 +70,9 @@ func TestKeeneticTemplateKeepsUserAndGames(t *testing.T) {
 	if ports, _ := keeneticPorts(text); !contains(ports, keeneticUDPRangeDash) {
 		t.Fatal("игровые порты потерялись")
 	}
+	if !keeneticHasGamingDomains(text) {
+		t.Fatal("игровые домены потерялись")
+	}
 
 	if res, err := ApplyTemplate(r, Keenetic{}, template, nil, true); err != nil || res.Changed {
 		t.Fatalf("повторный прогон должен быть пустым: %+v %v", res, err)
@@ -77,7 +80,7 @@ func TestKeeneticTemplateKeepsUserAndGames(t *testing.T) {
 }
 
 func TestOpenWrtTemplateKeepsUser(t *testing.T) {
-	current := "# old\nserver=/old.example/127.0.0.1#5353\n"
+	current := "# old\nserver=/old.example/127.0.0.1#5353\n" + gamingDNSStart + "\nserver=/faceit.com/127.0.0.1#5353\n" + gamingDNSEnd + "\n"
 	r := newFakeRunner(map[string]string{openwrtServersPath: current})
 	user := []DomainEntry{{Kind: KindDomain, Name: "example.com"}}
 	if err := ApplyDomains(r, OpenWrt{}, user, nil); err != nil {
@@ -97,6 +100,9 @@ func TestOpenWrtTemplateKeepsUser(t *testing.T) {
 	}
 	if !strings.Contains(text, "server=/google.com/gstatic.com/127.0.0.1#5353") {
 		t.Fatal("эталон не применился")
+	}
+	if !strings.Contains(text, gamingDNSStart) || !strings.Contains(text, "server=/faceit.com/127.0.0.1#5353") {
+		t.Fatalf("игровые домены потерялись:\n%s", text)
 	}
 	if !sameEntries(openwrtDomains(text), user) {
 		t.Fatalf("секция пользователя потерялась:\n%s", text)

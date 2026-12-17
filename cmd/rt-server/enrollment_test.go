@@ -19,7 +19,9 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"router-toggle/internal/api"
 	"router-toggle/internal/auth"
+	"router-toggle/internal/nodes"
 	"router-toggle/internal/sshconn"
 	"router-toggle/internal/store"
 )
@@ -128,13 +130,15 @@ func TestEnrollmentPersistsRouterAcrossRestart(t *testing.T) {
 		Name: "router-test", Firmware: "keenetic", TunnelPort: 23601,
 		SSHUser: "root", AuthType: "key", AuthSecret: "fixture", HostKey: publicTestKey(t),
 		TunnelKey: key, Owner: "17", SubURL: "https://fixture.example.org", NodesHash: "test-hash",
+		Primary: "node-edge-fi1", ResourceRoutes: map[string]string{"gemini": nodes.DefaultAIResourceHost},
 	}
 	id, err := st.AddRouter(rc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := st.Router(id)
-	if err != nil || got.Owner != rc.Owner || got.SubURL != rc.SubURL || got.TunnelKey != rc.TunnelKey || got.NodesHash != rc.NodesHash {
+	if err != nil || got.Owner != rc.Owner || got.SubURL != rc.SubURL || got.TunnelKey != rc.TunnelKey ||
+		got.NodesHash != rc.NodesHash || got.Primary != rc.Primary || got.ResourceRoutes["gemini"] != nodes.DefaultAIResourceHost {
 		t.Fatalf("registered router did not persist: %#v %v", got, err)
 	}
 	keysPath := filepath.Join(dir, "authorized_keys")
@@ -230,7 +234,7 @@ func TestEnrollmentRevokeScopedToRouterAndOwner(t *testing.T) {
 	}
 }
 
-func TestEnrollmentRevokeRejectsLegacyRouterAndExpireSignalsChange(t *testing.T) {
+func TestDeleteAndRevokeSupportLegacyAndSelfEnrolled(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "routers.db"))
 	if err != nil {
@@ -254,23 +258,37 @@ func TestEnrollmentRevokeRejectsLegacyRouterAndExpireSignalsChange(t *testing.T)
 		t.Fatal(err)
 	}
 	const adminCode = "ABCDEFGHJKLMNPQRST"
-	s := &server{cfg: &Config{AdminCode: adminCode}, enroll: enroll, st: st, limiter: auth.NewLimiter()}
+	s := &server{cfg: &Config{AdminCode: adminCode}, enroll: enroll, st: st, limiter: auth.NewLimiter(), locks: newRouterLocks()}
 
 	rcLegacy, _ := st.Router(legacyID)
-	if routerInfo(rcLegacy, actor{admin: true}).SelfEnrolled {
-		t.Fatalf("expected legacy router SelfEnrolled=false")
+	info := routerInfo(rcLegacy, actor{admin: true})
+	if info.SelfEnrolled || info.TunnelPort != 22001 {
+		t.Fatalf("unexpected legacy RouterInfo: %+v", info)
 	}
 
-	body, _ := json.Marshal(enrollmentRequest{Owner: "17", Code: adminCode, RouterID: legacyID})
-	req := httptest.NewRequest(http.MethodPost, "/v1/enrollment/revoke", strings.NewReader(string(body)))
+	wrongBody, _ := json.Marshal(api.DeleteRouterRequest{Owner: "18", Code: adminCode, RouterID: legacyID, Uninstall: true})
+	wrongReq := httptest.NewRequest(http.MethodPost, "/v1/routers/delete", strings.NewReader(string(wrongBody)))
+	wrongReq.Header.Set("X-Client-Version", "1")
+	wrongOut := httptest.NewRecorder()
+	s.handleDeleteRouter(wrongOut, wrongReq)
+	if wrongOut.Code != http.StatusNotFound {
+		t.Fatalf("wrong owner delete status = %d: %s", wrongOut.Code, wrongOut.Body)
+	}
+
+	body, _ := json.Marshal(api.DeleteRouterRequest{Code: adminCode, RouterID: legacyID, Uninstall: true})
+	req := httptest.NewRequest(http.MethodPost, "/v1/routers/delete", strings.NewReader(string(body)))
 	req.Header.Set("X-Client-Version", "1")
 	out := httptest.NewRecorder()
-	s.handleEnrollmentRevoke(out, req)
-	if out.Code != http.StatusConflict {
-		t.Fatalf("legacy revoke status = %d: %s", out.Code, out.Body)
+	s.handleDeleteRouter(out, req)
+	if out.Code != http.StatusOK {
+		t.Fatalf("legacy delete status = %d: %s", out.Code, out.Body)
 	}
-	if _, err := st.Router(legacyID); err != nil {
-		t.Fatalf("legacy router should remain after refused revoke: %v", err)
+	var resp api.DeleteRouterResponse
+	if err := json.Unmarshal(out.Body.Bytes(), &resp); err != nil || !resp.OK || resp.RevokedPort != 22001 || resp.Uninstalled || resp.Warning == "" || !strings.Contains(resp.ManualCmd, "uninstall") {
+		t.Fatalf("unexpected delete response: %+v %v", resp, err)
+	}
+	if _, err := st.Router(legacyID); err != store.ErrNotFound {
+		t.Fatalf("legacy router should be deleted: %v", err)
 	}
 
 	if enroll.expire(time.Now()) {

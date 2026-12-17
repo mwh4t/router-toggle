@@ -109,18 +109,19 @@ const sampleRouting = `{
 
 const sampleRCLocal = `#!/bin/sh
 nft add table ip xray
-nft 'add rule ip xray prerouting ip saddr 192.168.1.0/24 udp dport { 443, 80 } tproxy to :1083 meta mark set 1'
+nft 'add rule ip xray prerouting ip saddr 192.168.1.0/24 udp dport { 443, 80, 50000-50030 } tproxy to :1083 meta mark set 1'
 exit 0
 `
+
+const sampleServers = "server=/telegram.org/127.0.0.1#5353\n"
 
 func keeneticFiles(enabled bool) map[string]string {
 	lst := "80:80\n443:443\n"
 	routing := sampleRouting
 	if enabled {
 		lst += keeneticUDPRangeColon + "\n"
-		routing = strings.Replace(routing,
-			`"network": "udp", "port": "443,80"`,
-			`"network": "udp", "port": "443,80,`+keeneticUDPRangeDash+`"`, 1)
+		routing, _ = keeneticSetPort(routing, keeneticUDPRangeDash, true)
+		routing, _ = keeneticSetGamingDomains(routing, true)
 	}
 	return map[string]string{
 		keeneticPortListPath: lst,
@@ -163,6 +164,9 @@ func TestKeeneticApplyEnableThenDisable(t *testing.T) {
 	if !strings.Contains(r.files[keeneticRoutingPath], keeneticUDPRangeDash) {
 		t.Fatal("диапазон не попал в 05_routing.json")
 	}
+	if !keeneticHasGamingDomains(r.files[keeneticRoutingPath]) {
+		t.Fatal("домены faceit не попали в 05_routing.json")
+	}
 
 	state, err = Apply(r, c, OpUDPProxy, false)
 	if err != nil || state {
@@ -170,6 +174,9 @@ func TestKeeneticApplyEnableThenDisable(t *testing.T) {
 	}
 	if strings.Contains(r.files[keeneticRoutingPath], keeneticUDPRangeDash) {
 		t.Fatal("диапазон остался в 05_routing.json")
+	}
+	if keeneticHasGamingDomains(r.files[keeneticRoutingPath]) {
+		t.Fatal("домены faceit остались в 05_routing.json")
 	}
 }
 
@@ -228,7 +235,10 @@ func TestApplyUnknownFormat(t *testing.T) {
 }
 
 func TestOpenWrtApply(t *testing.T) {
-	r := newFakeRunner(map[string]string{openwrtRCLocalPath: sampleRCLocal})
+	r := newFakeRunner(map[string]string{
+		openwrtRCLocalPath: sampleRCLocal,
+		openwrtServersPath: sampleServers,
+	})
 	state, err := Apply(r, OpenWrt{}, OpUDPProxy, true)
 	if err != nil || !state {
 		t.Fatalf("state=%v err=%v", state, err)
@@ -236,11 +246,51 @@ func TestOpenWrtApply(t *testing.T) {
 	if !strings.Contains(r.files[openwrtRCLocalPath], openwrtUDPRange) {
 		t.Fatal("диапазон не попал в rc.local")
 	}
+	for _, want := range append([]string{gamingDNSStart, gamingDNSEnd}, openwrtGamingDomains...) {
+		if !strings.Contains(r.files[openwrtServersPath], want) {
+			t.Fatalf("не найдено %s в dnsmasq.servers:\n%s", want, r.files[openwrtServersPath])
+		}
+	}
 	if _, err := Apply(r, OpenWrt{}, OpUDPProxy, false); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(r.files[openwrtRCLocalPath], openwrtUDPRange) {
 		t.Fatal("диапазон остался в rc.local")
+	}
+	if !strings.Contains(r.files[openwrtRCLocalPath], "50000-50030") {
+		t.Fatal("голос Discord 50000-50030 не должен удаляться")
+	}
+	if strings.Contains(r.files[openwrtServersPath], gamingDNSStart) || strings.Contains(r.files[openwrtServersPath], "faceit.com") {
+		t.Fatalf("домены faceit остались в dnsmasq.servers:\n%s", r.files[openwrtServersPath])
+	}
+}
+
+type uninstallRunner struct {
+	calls []string
+	out   string
+	err   error
+}
+
+func (u *uninstallRunner) Run(cmd string) (string, error) {
+	u.calls = append(u.calls, cmd)
+	return u.out, u.err
+}
+
+func TestUninstallScripts(t *testing.T) {
+	u := &uninstallRunner{out: "UNINSTALL_OK\n"}
+	if err := Uninstall(u, FirmwareOpenWrt); err != nil {
+		t.Fatal(err)
+	}
+	if err := Uninstall(u, FirmwareKeenetic); err != nil {
+		t.Fatal(err)
+	}
+	if len(u.calls) != 2 || !strings.Contains(u.calls[0], "dhcp.@dnsmasq[0].serversfile") ||
+		!strings.Contains(u.calls[1], "xkeen -stop") {
+		t.Fatalf("unexpected uninstall commands: %#v", u.calls)
+	}
+	bad := &uninstallRunner{out: "no marker"}
+	if err := Uninstall(bad, FirmwareOpenWrt); err == nil {
+		t.Fatal("expected error without UNINSTALL_OK")
 	}
 }
 

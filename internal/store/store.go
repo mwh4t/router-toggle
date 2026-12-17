@@ -252,12 +252,21 @@ func (s *Store) SetResourceRoutes(id int, routes map[string]string) error {
 }
 
 func (s *Store) AddRouter(r Router) (int, error) {
+	var routesJSON string
+	if len(r.ResourceRoutes) > 0 {
+		b, err := json.Marshal(r.ResourceRoutes)
+		if err != nil {
+			return 0, err
+		}
+		routesJSON = string(b)
+	}
 	res, err := s.db.Exec(`INSERT INTO routers
 		(name, display_name, firmware, tunnel_port, ssh_user, auth_type, auth_secret, host_key,
-		added_at, tunnel_key, owner, sub_url, nodes_hash)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		added_at, tunnel_key, owner, sub_url, nodes_hash, primary_tag, resource_routes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.Name, r.DisplayName, r.Firmware, r.TunnelPort, r.SSHUser,
-		r.AuthType, r.AuthSecret, r.HostKey, now(), r.TunnelKey, r.Owner, r.SubURL, r.NodesHash)
+		r.AuthType, r.AuthSecret, r.HostKey, now(), r.TunnelKey, r.Owner, r.SubURL, r.NodesHash,
+		r.Primary, routesJSON)
 	if err != nil {
 		return 0, err
 	}

@@ -12,7 +12,11 @@ const (
 	openwrtRCLocalPath    = "/etc/rc.local"
 	openwrtXrayConfigPath = "/etc/xray/config.yaml"
 	openwrtUDPRange       = "27000-27100"
+	gamingDNSStart        = "# router-toggle gaming domains"
+	gamingDNSEnd          = "# end router-toggle gaming domains"
 )
+
+var openwrtGamingDomains = []string{"faceit.com", "faceit-cdn.net", "fce.gg", "faceittracker.net"}
 
 var openwrtUDPLineRe = regexp.MustCompile(
 	`(?s)(nft 'add rule ip xray prerouting ip saddr \S+ udp dport \{)([^}]*)(\} tproxy to :1083 meta mark set 1')`,
@@ -48,29 +52,53 @@ func (OpenWrt) Plan(r Runner, op Op, value bool) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	plan := &Plan{Op: op, Value: value}
-	if updated == content {
-		return plan, nil
+	servers, err := readFile(r, openwrtServersPath)
+	if err != nil {
+		return nil, err
+	}
+	updatedServers, err := openwrtWithGamingDNS(servers, value)
+	if err != nil {
+		return nil, err
 	}
 
-	plan.Changes = append(plan.Changes, FileChange{
-		Path:    openwrtRCLocalPath,
-		Before:  content,
-		Content: updated,
-		Validate: func(c string) error {
-			ports, err := openwrtPorts(c)
-			if err != nil {
-				return err
-			}
-			if contains(ports, openwrtUDPRange) != value {
-				return fmt.Errorf("диапазон %s не в ожидаемом состоянии", openwrtUDPRange)
-			}
-			return nil
-		},
-		// rc.local исполняется
-		RemoteCheck: "sh -n %s",
-	})
+	plan := &Plan{Op: op, Value: value}
+	if updated != content {
+		plan.Changes = append(plan.Changes, FileChange{
+			Path:    openwrtRCLocalPath,
+			Before:  content,
+			Content: updated,
+			Validate: func(c string) error {
+				ports, err := openwrtPorts(c)
+				if err != nil {
+					return err
+				}
+				if contains(ports, openwrtUDPRange) != value {
+					return fmt.Errorf("диапазон %s не в ожидаемом состоянии", openwrtUDPRange)
+				}
+				return nil
+			},
+			// rc.local исполняется
+			RemoteCheck: "sh -n %s",
+		})
+	}
+	if !sameText(updatedServers, servers) {
+		plan.Changes = append(plan.Changes, FileChange{
+			Path:    openwrtServersPath,
+			Before:  servers,
+			Content: updatedServers,
+			Validate: func(c string) error {
+				head, _ := splitSection(c)
+				_, on, err := splitGamingDNS(head)
+				if err != nil {
+					return err
+				}
+				if on != value {
+					return fmt.Errorf("домены gaming в %s не в ожидаемом состоянии", openwrtServersPath)
+				}
+				return nil
+			},
+		})
+	}
 	return plan, nil
 }
 
@@ -81,10 +109,11 @@ const (
 )
 
 func (OpenWrt) Restart(r Runner) error {
-	// vpn выключен
-	out, err := r.Run("if " + openwrtVPNOn + "; then nft flush table xray; sh " + shq(openwrtRCLocalPath) + "; fi")
+	// при включённом vpn перечитываем nft и dnsmasq
+	out, err := r.Run("if " + openwrtVPNOn + "; then nft flush table xray && sh " + shq(openwrtRCLocalPath) +
+		" && /etc/init.d/dnsmasq restart && sleep 1 && pidof dnsmasq >/dev/null; fi")
 	if err != nil {
-		return fmt.Errorf("не смог применить nft flush + rc.local: %w (%s)", err, strings.TrimSpace(out))
+		return fmt.Errorf("не смог применить nft flush + rc.local + dnsmasq: %w (%s)", err, strings.TrimSpace(out))
 	}
 	return nil
 }
@@ -164,4 +193,63 @@ func openwrtSetPort(content, value string, enable bool) (string, error) {
 
 	replacement := prefix + " " + strings.Join(ports, ", ") + " " + suffix
 	return content[:loc[0]] + replacement + content[loc[1]:], nil
+}
+
+func splitGamingDNS(lines []string) (base []string, enabled bool, err error) {
+	inBlock := false
+	seen := false
+	for _, line := range lines {
+		switch strings.TrimSpace(line) {
+		case gamingDNSStart:
+			if inBlock || seen {
+				return nil, false, fmt.Errorf("%w: повреждена секция игровых доменов", ErrUnknownFormat)
+			}
+			inBlock = true
+			seen = true
+			enabled = true
+		case gamingDNSEnd:
+			if !inBlock {
+				return nil, false, fmt.Errorf("%w: повреждена секция игровых доменов", ErrUnknownFormat)
+			}
+			inBlock = false
+		default:
+			if !inBlock {
+				base = append(base, line)
+				continue
+			}
+			m := serverLineRe.FindStringSubmatch(strings.TrimSpace(line))
+			if m == nil || !ValidDomain(m[1]) {
+				return nil, false, fmt.Errorf("%w: неверная строка в секции игровых доменов", ErrUnknownFormat)
+			}
+		}
+	}
+	if inBlock {
+		return nil, false, fmt.Errorf("%w: незакрытая секция игровых доменов", ErrUnknownFormat)
+	}
+	return base, enabled, nil
+}
+
+func openwrtGamingDNS(head []string, enabled bool) []string {
+	if !enabled {
+		return head
+	}
+	target := serversTarget(head)
+	result := append(append([]string{}, head...), gamingDNSStart)
+	for _, name := range openwrtGamingDomains {
+		result = append(result, "server=/"+name+"/"+target)
+	}
+	return append(result, gamingDNSEnd)
+}
+
+func openwrtWithGamingDNS(text string, enabled bool) (string, error) {
+	head, user := splitSection(text)
+	base, _, err := splitGamingDNS(head)
+	if err != nil {
+		return "", err
+	}
+	lines := openwrtGamingDNS(base, enabled)
+	if user != nil {
+		lines = append(append(lines, userSection), user...)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
 }

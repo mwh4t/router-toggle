@@ -13,7 +13,26 @@ const (
 	ClaudeResource         = "claude"
 	GeminiResource         = "gemini"
 	ResourceCategoryPrefix = "category:"
+	DefaultAIResourceHost  = "kz1.morningwalkhomefortea.org"
 )
+
+var DefaultAIResourceKeys = []string{GeminiResource, ChatGPTResource, ClaudeResource}
+
+// DefaultAIResourceRoutes returns default AI resource bindings when preferredHost is present in targets.
+func DefaultAIResourceRoutes(preferredHost string, targets map[string]Node) map[string]string {
+	host := strings.ToLower(strings.TrimSpace(preferredHost))
+	if host == "" {
+		return nil
+	}
+	if _, ok := targets[host]; !ok {
+		return nil
+	}
+	routes := make(map[string]string, len(DefaultAIResourceKeys))
+	for _, key := range DefaultAIResourceKeys {
+		routes[key] = host
+	}
+	return routes
+}
 
 type ResourcePreset struct {
 	Resource string `json:"resource"`
