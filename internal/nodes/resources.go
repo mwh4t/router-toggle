@@ -9,6 +9,8 @@ import (
 )
 
 const (
+	DiscordVoicePorts      = "50000-50030"
+	DiscordCategory        = "category:discord"
 	ChatGPTResource        = "chatgpt"
 	ClaudeResource         = "claude"
 	GeminiResource         = "gemini"
@@ -131,6 +133,21 @@ func (r ResourceRoute) Matchers() []string {
 		return nil
 	}
 	return []string{"domain:" + r.Resource}
+}
+
+// DiscordVoiceTag follows ResolveResourceRoutesWith order: an explicit domain
+// precedes the category. Only one outbound can match a domainless UDP packet.
+func DiscordVoiceTag(routes []ResourceRoute) string {
+	for _, r := range routes {
+		if r.Host == "" {
+			continue
+		}
+		switch r.Resource {
+		case DiscordCategory, "discord.com", "discord.gg":
+			return r.Tag()
+		}
+	}
+	return ""
 }
 
 func (r ResourceRoute) Outbound(mark int) any {

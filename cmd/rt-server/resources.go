@@ -160,6 +160,9 @@ func (s *server) handleResourceRoutes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rawResource := strings.ToLower(strings.TrimSpace(req.Resource))
+		if rawResource == "discord" {
+			rawResource = nodes.DiscordCategory
+		}
 		if cat, isCat := nodes.ResourceCategory(rawResource); isCat {
 			if !router.ValidCategory(cat) || !s.geo.Has(cat) {
 				writeError(w, http.StatusBadRequest, api.ErrDomainInvalid, nil)

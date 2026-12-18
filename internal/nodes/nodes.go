@@ -314,6 +314,9 @@ func (s Set) Hash() string {
 	h.Write([]byte("main " + s.Main() + "\nbackup " + s.Backup()))
 	if s.ResourceRoutes != nil {
 		h.Write([]byte("\nresources "))
+		if tag := DiscordVoiceTag(s.ResourceRoutes); tag != "" {
+			h.Write([]byte("udp " + DiscordVoicePorts + " " + tag + "\n"))
+		}
 		for _, route := range s.ResourceRoutes {
 			h.Write([]byte(Compact([]any{route.Resource, route.Host, route.Matchers(), route.Outbound(0)})))
 			h.Write([]byte{'\n'})

@@ -37,11 +37,25 @@ func resourceRule(route nodes.ResourceRoute, inbounds ...string) string {
 	})
 }
 
+const voiceSuffix = "-voice"
+
+func discordVoiceRule(routes []nodes.ResourceRoute, inbounds ...string) string {
+	tag := nodes.DiscordVoiceTag(routes)
+	if tag == "" {
+		return ""
+	}
+	return nodes.Compact(map[string]any{
+		"type": "field", "ruleTag": tag + voiceSuffix, "outboundTag": tag,
+		"inboundTag": inbounds, "network": "udp", "port": nodes.DiscordVoicePorts,
+	})
+}
+
 func keeneticResourceRules(current, base string, routes []nodes.ResourceRoute) (string, error) {
 	old, err := routingRules(current)
 	if err != nil {
 		return "", err
 	}
+	voice := discordVoiceRule(routes, "redirect", "tproxy")
 	var rules []string
 	for _, route := range routes {
 		if route.Host != "" && len(route.Matchers()) > 0 {
@@ -51,7 +65,12 @@ func keeneticResourceRules(current, base string, routes []nodes.ResourceRoute) (
 	for _, span := range old {
 		tag := span.rule.RuleTag
 		if resourceTag(tag) && !replaceResourceTag(tag, routes) {
-			rules = append(rules, current[span.start:span.end])
+			if strings.HasSuffix(tag, voiceSuffix) {
+				// Applying a template preserves the existing binding, including its priority.
+				voice = current[span.start:span.end]
+			} else {
+				rules = append(rules, current[span.start:span.end])
+			}
 		}
 	}
 
@@ -68,14 +87,19 @@ func keeneticResourceRules(current, base string, routes []nodes.ResourceRoute) (
 		if resourceTag(span.rule.RuleTag) {
 			continue
 		}
-		if !placed && span.rule.RuleTag == "" && len(span.rule.Domain) > 0 &&
-			(span.rule.BalancerTag == keeneticMainTag || span.rule.OutboundTag == keeneticMainTag) {
+		main := span.rule.BalancerTag == keeneticMainTag || span.rule.OutboundTag == keeneticMainTag
+		// The stock template lists general UDP ports before the domain rule.
+		if main && voice != "" {
+			items = append(items, voice)
+			voice = ""
+		}
+		if main && !placed && span.rule.RuleTag == "" && len(span.rule.Domain) > 0 {
 			items = append(items, rules...)
 			placed = true
 		}
 		items = append(items, base[span.start:span.end])
 	}
-	if len(rules) > 0 && !placed {
+	if voice != "" || (len(rules) > 0 && !placed) {
 		return "", fmt.Errorf("%w: нет основного правила VPN с доменами", ErrUnknownFormat)
 	}
 	if len(items) == len(spans) {
@@ -148,9 +172,13 @@ func openwrtResourceRules(lines []string, routes []nodes.ResourceRoute) ([]strin
 		return nil, fmt.Errorf("%w: routing.rules: %v", ErrUnknownFormat, err)
 	}
 	var rules []string
+	prefix := strings.Repeat(" ", indent) + "- "
+	if voice := discordVoiceRule(routes, "all-in"); voice != "" {
+		rules = append(rules, prefix+voice)
+	}
 	for _, route := range routes {
 		if route.Host != "" && len(route.Matchers()) > 0 {
-			rules = append(rules, strings.Repeat(" ", indent)+"- "+resourceRule(route, "all-in"))
+			rules = append(rules, prefix+resourceRule(route, "all-in"))
 		}
 	}
 	var output []string
