@@ -2,6 +2,7 @@ package router
 
 import (
 	"errors"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -118,7 +119,7 @@ func (o *openwrtVPNRunner) Run(cmd string) (string, error) {
 	case strings.Contains(cmd, "uci -q delete dhcp.@dnsmasq[0].serversfile"):
 		o.serversFile = ""
 		return "", nil
-	case strings.Contains(cmd, "nft flush table xray") && strings.Contains(cmd, "nft flush table dnsnat"):
+	case cmd == openwrtFlushNFT:
 		o.nftOn = false
 		o.dnsnatOn = false
 		return "", nil
@@ -171,5 +172,35 @@ func TestApplyVPNOpenWrt(t *testing.T) {
 	rDown := &openwrtVPNRunner{nftOn: true, dnsnatOn: true, serversFile: openwrtServersPath, dnsUp: false}
 	if _, err := ApplyVPN(rDown, OpenWrt{}, false); !errors.Is(err, ErrServiceFailed) {
 		t.Fatalf("ожидал ErrServiceFailed при падении dnsmasq, получил %v", err)
+	}
+}
+
+func TestOpenWrtFlushNFT(t *testing.T) {
+	// Intercept every invocation locally, including read-back after a successful flush.
+	const stub = `
+nft() {
+    case "$*" in
+        'list tables')
+            [ "$mode" = unreadable ] && return 1
+            [ "$mode" = absent ] && return 0
+            printf 'table ip xray\ntable ip dnsnat\n'
+            ;;
+        'flush table ip xray') [ "$mode" != failedXray ] ;;
+        'flush table ip dnsnat') [ "$mode" != failedDNS ] ;;
+        'list table ip xray') if [ "$mode" = residual ]; then echo tproxy; fi ;;
+        'list table ip dnsnat') if [ "$mode" = redirect ]; then echo redirect; fi ;;
+        *) return 1 ;;
+    esac
+}
+`
+	for _, mode := range []string{"normal", "absent", "unreadable", "failedXray", "failedDNS", "residual", "redirect"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", stub+openwrtFlushNFT)
+			cmd.Env = []string{"mode=" + mode, "PATH=/usr/bin:/bin"}
+			err := cmd.Run()
+			if (err == nil) != (mode == "normal" || mode == "absent") {
+				t.Fatalf("unexpected flush result: %v", err)
+			}
+		})
 	}
 }

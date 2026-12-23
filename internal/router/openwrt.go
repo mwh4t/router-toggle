@@ -122,6 +122,20 @@ func (OpenWrt) VPNState(r Runner) (bool, error) {
 	return yesNo(r, openwrtVPNOn+" && echo yes || echo no")
 }
 
+// VPNState also returns false when only the DNS setting is absent. Confirm
+// that neither table still intercepts traffic before reporting a successful stop.
+// Previously removed tables are fine, a failed nft read or flush is not.
+const openwrtFlushNFT = `
+tables=$(nft list tables) || exit 1
+for table in xray dnsnat; do
+    if printf '%s\n' "$tables" | grep -Fxq "table ip $table"; then
+        nft flush table ip "$table" || exit 1
+        rules=$(nft list table ip "$table") || exit 1
+        if printf '%s\n' "$rules" | grep -Eq 'tproxy|redirect|reject'; then exit 1; fi
+    fi
+done
+`
+
 func (o OpenWrt) SetVPN(r Runner, on bool) error {
 	if on {
 		cmd := "uci set dhcp.@dnsmasq[0].serversfile=" + shq(openwrtServersPath) +
@@ -131,16 +145,17 @@ func (o OpenWrt) SetVPN(r Runner, on bool) error {
 		}
 		return o.RestartDNS(r)
 	}
-	cmd := "(uci -q delete dhcp.@dnsmasq[0].serversfile || true) && uci commit dhcp"
+	cmd := "uci -q show dhcp.@dnsmasq[0] >/dev/null || exit 1; " +
+		"if uci -q get dhcp.@dnsmasq[0].serversfile >/dev/null; then " +
+		"uci -q delete dhcp.@dnsmasq[0].serversfile && uci commit dhcp || exit 1; fi"
 	if out, err := r.Run(cmd); err != nil {
 		return fmt.Errorf("выключение dnsmasq serversfile: %w (%s)", err, strings.TrimSpace(out))
 	}
 	if err := o.RestartDNS(r); err != nil {
 		return err
 	}
-	flushCmd := "(nft flush table xray 2>/dev/null || true) && (nft flush table dnsnat 2>/dev/null || true)"
-	if out, err := r.Run(flushCmd); err != nil {
-		return fmt.Errorf("сброс nft: %w (%s)", err, strings.TrimSpace(out))
+	if _, err := r.Run(openwrtFlushNFT); err != nil {
+		return fmt.Errorf("сброс nft: %w", err)
 	}
 	return nil
 }

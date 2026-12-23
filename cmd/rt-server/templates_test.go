@@ -60,6 +60,7 @@ func newTestTemplateServer(t *testing.T, script string) (*server, string) {
 func TestTemplatesManifestEndpointsAndUpload(t *testing.T) {
 	fakeScript := `#!/bin/sh
 set -e
+case " $* " in *" --force "*) exit 1 ;; esac
 if echo " $* " | grep -q " --plan "; then
   if grep -q "broken-manifest" "$2"; then
     echo "v2fly category missing in dlc.dat: broken-manifest" >&2
@@ -158,5 +159,35 @@ exit 1
 	s.handleTemplatesSyncV2Fly(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dnsmasq_domains=2138") {
 		t.Fatalf("sync-v2fly status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestManifestApplyFailureRestoresPriorState(t *testing.T) {
+	for _, exists := range []bool{true, false} {
+		s, _ := newTestTemplateServer(t, `#!/bin/sh
+case " $* " in *" --plan "*) exit 0 ;; *) exit 1 ;; esac
+`)
+		path := s.cfg.ManifestPath
+		before, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !exists {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		rec := httptest.NewRecorder()
+		s.uploadManifest(rec, `{"dns_upstream":"localhost","groups":[{"name":"replacement"}]}`)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("expected failed apply, status=%d", rec.Code)
+		}
+		after, err := os.ReadFile(path)
+		if exists && (err != nil || string(after) != string(before)) {
+			t.Fatal("old manifest was not restored")
+		}
+		if !exists && !os.IsNotExist(err) {
+			t.Fatal("failed first upload left an active manifest")
+		}
 	}
 }

@@ -219,7 +219,7 @@ func (s *server) uploadManifest(w http.ResponseWriter, content string) {
 		}
 	}()
 
-	if out, err := s.runDNSSync(30*time.Second, "--manifest", tmpPath, "--no-download", "--plan", "--force"); err != nil {
+	if out, err := s.runDNSSync(30*time.Second, "--manifest", tmpPath, "--no-download", "--plan"); err != nil {
 		msg := err.Error()
 		if len(msg) > 240 {
 			msg = msg[:240]
@@ -234,6 +234,10 @@ func (s *server) uploadManifest(w http.ResponseWriter, content string) {
 
 	prevPath := s.cfg.ManifestPath + ".prev"
 	oldData, oldErr := os.ReadFile(s.cfg.ManifestPath)
+	if oldErr != nil && !os.IsNotExist(oldErr) {
+		writeError(w, http.StatusInternalServerError, api.ErrInternal, oldErr)
+		return
+	}
 	if oldErr == nil {
 		if err := os.WriteFile(prevPath, oldData, 0o600); err != nil {
 			writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
@@ -246,10 +250,16 @@ func (s *server) uploadManifest(w http.ResponseWriter, content string) {
 	}
 	cleanupTmp = false
 
-	out, err := s.runDNSSync(30*time.Second, "--no-download", "--apply", "--force", "--no-notify")
+	out, err := s.runDNSSync(30*time.Second, "--no-download", "--apply", "--no-notify")
 	if err != nil {
+		var rollbackErr error
 		if oldErr == nil {
-			_ = os.WriteFile(s.cfg.ManifestPath, oldData, 0o600)
+			rollbackErr = os.Rename(prevPath, s.cfg.ManifestPath)
+		} else {
+			rollbackErr = os.Remove(s.cfg.ManifestPath)
+		}
+		if rollbackErr != nil {
+			err = errors.Join(err, fmt.Errorf("manifest rollback: %w", rollbackErr))
 		}
 		writeError(w, http.StatusInternalServerError, api.ErrInternal, err)
 		return
