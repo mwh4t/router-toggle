@@ -155,31 +155,46 @@ const (
 	preferMargin = 2.0 // с приоритетной уходим, только если другая вдвое быстрее
 )
 
+var (
+	nodeMeasurePause = 2 * time.Second
+	massMeasurePause = 15 * time.Second
+)
+
 // замер только нод, уже стоящих на роутере
-func measureNodes(r router.Runner, ctrl router.Controller, set nodes.Set) (map[string]float64, error) {
+func measureNodes(r router.Runner, ctrl router.Controller, set nodes.Set) (map[string]float64, []string, error) {
 	nc, err := router.AsNodes(ctrl)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	have, err := nc.NodeTags(r)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if kb, err := router.MemAvailableKB(r); err == nil && kb < router.MinMemForProbeKB {
-		return nil, &lowMemError{kb}
+		return nil, nil, &lowMemError{kb}
 	}
 	speeds := map[string]float64{}
+	var limited []string
+	probed := 0
 	for _, tag := range set.Tags() {
 		if !contains(have, tag) {
 			continue
 		}
+		if probed > 0 && nodeMeasurePause > 0 {
+			time.Sleep(nodeMeasurePause)
+		}
+		probed++
 		v, err := nc.NodeSpeed(r, tag)
+		if errors.Is(err, router.ErrRateLimited) {
+			limited = append(limited, tag)
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		speeds[tag] = v
 	}
-	return speeds, nil
+	return speeds, limited, nil
 }
 
 // замер подождёт неделю, чтобы не задеть рабочий xray
@@ -191,11 +206,23 @@ func (e *lowMemError) Error() string {
 
 // смена только при заметном выигрыше
 func pickPrimary(set nodes.Set, speeds map[string]float64) string {
-	cur, best := set.Main(), set.Main()
+	cur := set.Main()
+	best := ""
+	var bestSpeed float64
 	for _, node := range set.Nodes {
-		if !node.ManualOnly && speeds[node.Tag] > speeds[best] {
-			best = node.Tag
+		if node.ManualOnly {
+			continue
 		}
+		v, ok := speeds[node.Tag]
+		if !ok {
+			continue
+		}
+		if best == "" || v > bestSpeed {
+			best, bestSpeed = node.Tag, v
+		}
+	}
+	if best == "" {
+		return cur
 	}
 	preferred := set.Preferred
 	if set.Has(preferred) {
@@ -203,15 +230,27 @@ func pickPrimary(set nodes.Set, speeds map[string]float64) string {
 		if !measured {
 			return preferred
 		}
-		if speed == 0 && speeds[best] > 0 || speed > 0 && speeds[best] >= speed*preferMargin {
+		if speed == 0 && bestSpeed > 0 || speed > 0 && bestSpeed >= speed*preferMargin {
 			return best
 		}
 		return preferred
 	}
-	if speeds[cur] == 0 && speeds[best] > 0 || speeds[best] >= speeds[cur]*switchMargin {
+	curSpeed, measured := speeds[cur]
+	if !measured {
+		return cur
+	}
+	if curSpeed == 0 && bestSpeed > 0 || curSpeed > 0 && bestSpeed >= curSpeed*switchMargin {
 		return best
 	}
 	return cur
+}
+
+func shortTags(tags []string) []string {
+	out := make([]string, len(tags))
+	for i, tag := range tags {
+		out[i] = strings.TrimPrefix(tag, nodes.TagPrefix)
+	}
+	return out
 }
 
 func contains(list []string, v string) bool {
@@ -282,8 +321,17 @@ func (s *server) handleSync(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() {
 		results := make([]api.SyncResult, 0, len(targets))
+		measured := 0
 		for _, rc := range targets {
-			results = append(results, s.syncRouter(rc, false, true, req.Measure))
+			willMeasure := req.Measure || time.Since(rc.MeasuredAt) > measureEvery
+			if willMeasure && measured > 0 && massMeasurePause > 0 {
+				time.Sleep(massMeasurePause)
+			}
+			res := s.syncRouter(rc, false, true, req.Measure)
+			if willMeasure && res.Status != "offline" && res.Status != "busy" && res.Status != "no_sub" && res.Status != "sub_error" {
+				measured++
+			}
+			results = append(results, res)
 		}
 		s.tg.Send("", syncReport(results, false))
 	}()
@@ -362,7 +410,7 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 	}
 
 	if measure && applyErr == nil {
-		speeds, err := measureNodes(client, ctrl, set)
+		speeds, limited, err := measureNodes(client, ctrl, set)
 		var low *lowMemError
 		switch {
 		case errors.As(err, &low):
@@ -370,22 +418,36 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 			res.Message = err.Error()
 		case err != nil:
 			res.Message = "замер не удался: " + err.Error()
-		case len(speeds) > 1:
-			_ = s.st.SetSpeeds(rc.ID, speeds)
-			res.Speeds = shortSpeeds(set, speeds)
-			best := pickPrimary(set, speeds)
-			if best != set.Main() {
-				res.Switched = true
-				set.Primary = best
-			} else {
-				set.Primary = set.Main()
+		default:
+			if len(speeds) > 0 {
+				res.Speeds = shortSpeeds(set, speeds)
 			}
-			if set.Has(rc.Preferred) && best != rc.Preferred {
-				res.Message = "приоритетная " + strings.TrimPrefix(rc.Preferred, nodes.TagPrefix) +
-					" вдвое медленнее, до следующего замера основная " + strings.TrimPrefix(best, nodes.TagPrefix)
+			if len(speeds) > 1 {
+				if len(limited) == 0 {
+					_ = s.st.SetSpeeds(rc.ID, speeds)
+				}
+				best := pickPrimary(set, speeds)
+				if best != set.Main() {
+					res.Switched = true
+					set.Primary = best
+				} else {
+					set.Primary = set.Main()
+				}
+				if set.Has(rc.Preferred) && best != rc.Preferred {
+					res.Message = "приоритетная " + strings.TrimPrefix(rc.Preferred, nodes.TagPrefix) +
+						" вдвое медленнее, до следующего замера основная " + strings.TrimPrefix(best, nodes.TagPrefix)
+				}
+				// выбор хранится сразу, применится этой или следующей сверкой
+				_ = s.st.SetPrimary(rc.ID, set.Primary)
 			}
-			// выбор хранится сразу, применится этой или следующей сверкой
-			_ = s.st.SetPrimary(rc.ID, set.Primary)
+			if len(limited) > 0 {
+				note := "ограничение замера (429): " + strings.Join(shortTags(limited), ", ")
+				if res.Message != "" {
+					res.Message += "; " + note
+				} else {
+					res.Message = note
+				}
+			}
 		}
 	}
 	res.Primary = strings.TrimPrefix(set.Main(), nodes.TagPrefix)
@@ -493,11 +555,19 @@ func (s *server) syncAll() {
 		return
 	}
 	var results []api.SyncResult
+	measured := 0
 	for _, rc := range routers {
 		if rc.SubURL == "" {
 			continue
 		}
+		willMeasure := time.Since(rc.MeasuredAt) > measureEvery
+		if willMeasure && measured > 0 && massMeasurePause > 0 {
+			time.Sleep(massMeasurePause)
+		}
 		res := s.syncRouter(rc, false, false, false)
+		if willMeasure && res.Status != "offline" && res.Status != "busy" && res.Status != "no_sub" && res.Status != "sub_error" {
+			measured++
+		}
 		if res.Status != "same" || res.Switched || res.Message != "" {
 			results = append(results, res)
 		}

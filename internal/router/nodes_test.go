@@ -278,18 +278,42 @@ func TestTemplateWithNodesRejected(t *testing.T) {
 }
 
 func TestSpeedOf(t *testing.T) {
-	cases := map[string]float64{"10485760 100.50 102.50": 41.94304, "0 1.0 2.0": 0, "": -1}
-	for out, want := range cases {
-		got, err := speedOf(scriptRunner{out}, "x")
-		if want < 0 {
-			if err == nil {
-				t.Fatal("пустой ответ должен быть ошибкой")
+	cases := []struct {
+		out     string
+		want    float64
+		wantErr error
+		anyErr  bool
+	}{
+		{out: "10485760 100.50 102.50", want: 41.94304},
+		{out: "10485760 100.50 102.50 200", want: 41.94304},
+		{out: "0 1.0 2.0", want: 0},
+		{out: "0 1.0 2.0 0", want: 0},
+		{out: "0 1.0 2.0 429", wantErr: ErrRateLimited},
+		{out: "0 1.0 2.0 503", wantErr: ErrRateLimited},
+		{out: "0 1.0 2.0 bad", anyErr: true},
+		{out: "", anyErr: true},
+	}
+	for _, c := range cases {
+		got, err := speedOf(scriptRunner{c.out}, "x")
+		if c.wantErr != nil {
+			if !errors.Is(err, c.wantErr) {
+				t.Fatalf("%q: ожидалась %v, получили %v", c.out, c.wantErr, err)
 			}
 			continue
 		}
-		if err != nil || got < want-0.01 || got > want+0.01 {
-			t.Fatalf("%q: %v %v", out, got, err)
+		if c.anyErr {
+			if err == nil {
+				t.Fatalf("%q: ожидалась ошибка", c.out)
+			}
+			continue
 		}
+		if err != nil || got < c.want-0.01 || got > c.want+0.01 {
+			t.Fatalf("%q: %v %v", c.out, got, err)
+		}
+	}
+	script := speedScript("", []string{"/tmp/cfg.json"}, "{}")
+	if !strings.Contains(script, "awk") || !strings.Contains(script, "$code") {
+		t.Fatalf("speedScript должен парсить код через awk и возвращать $code:\n%s", script)
 	}
 }
 

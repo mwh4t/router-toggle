@@ -1,10 +1,13 @@
 package router
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 )
+
+var ErrRateLimited = errors.New("сервер замера ограничил запросы")
 
 // пробный запрос через туннель роутера
 const (
@@ -74,11 +77,12 @@ func speedScript(env string, configs []string, cfg string) string {
 		fmt.Sprintf("(sleep %d; kill $N 2>/dev/null) >/dev/null 2>&1 & W=$!", speedLimit),
 		"wait $N 2>/dev/null; kill $W 2>/dev/null",
 		"t1=$(cut -d' ' -f1 /proc/uptime)",
-		"code=$(head -1 "+probeOut+" | cut -d' ' -f2)",
-		`b=0; if [ "$code" = 200 ]; then b=$(wc -c < `+probeOut+` 2>/dev/null); fi`,
+		"code=$(head -1 " + probeOut + " 2>/dev/null | awk '{gsub(/\\r/, \"\"); print $2}')",
+		`case "$code" in [0-9][0-9][0-9]) ;; *) code=0 ;; esac`,
+		`b=0; if [ "$code" = 200 ]; then b=$(wc -c < ` + probeOut + ` 2>/dev/null); fi`,
 
-		"kill $P 2>/dev/null; rm -f "+probeFile+" "+probeOut,
-		`echo "${b:-0} $t0 $t1"`,
+		"kill $P 2>/dev/null; rm -f " + probeFile + " " + probeOut,
+		`echo "${b:-0} $t0 $t1 $code"`,
 	), "\n")
 }
 
@@ -103,7 +107,7 @@ func speedOf(r Runner, cmd string) (float64, error) {
 		return 0, fmt.Errorf("замер: %w (%s)", err, strings.TrimSpace(out))
 	}
 	f := strings.Fields(strings.TrimSpace(out))
-	if len(f) != 3 {
+	if len(f) != 3 && len(f) != 4 {
 		return 0, fmt.Errorf("замер: неожиданный ответ %q", strings.TrimSpace(out))
 	}
 	b, err1 := strconv.ParseFloat(f[0], 64)
@@ -111,6 +115,15 @@ func speedOf(r Runner, cmd string) (float64, error) {
 	t1, err3 := strconv.ParseFloat(f[2], 64)
 	if err1 != nil || err2 != nil || err3 != nil {
 		return 0, fmt.Errorf("замер: неожиданный ответ %q", strings.TrimSpace(out))
+	}
+	if len(f) == 4 {
+		code, err4 := strconv.Atoi(f[3])
+		if err4 != nil {
+			return 0, fmt.Errorf("замер: неожиданный ответ %q", strings.TrimSpace(out))
+		}
+		if code == 429 || code == 503 {
+			return 0, fmt.Errorf("%w (HTTP %d)", ErrRateLimited, code)
+		}
 	}
 	if b < 100<<10 || t1 <= t0 {
 		return 0, nil

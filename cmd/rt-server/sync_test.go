@@ -9,6 +9,7 @@ import (
 
 	"router-toggle/internal/api"
 	"router-toggle/internal/nodes"
+	"router-toggle/internal/router"
 	"router-toggle/internal/store"
 )
 
@@ -141,5 +142,86 @@ func TestLowMemMessage(t *testing.T) {
 	var low *lowMemError
 	if !errors.As(err, &low) || err.Error() != "замер пропущен, у роутера свободно 36 МБ" {
 		t.Fatal(err)
+	}
+}
+
+func TestPickPrimaryUnmeasuredAndZeros(t *testing.T) {
+	set := nodes.Set{Nodes: []nodes.Node{{Tag: "node-fi1"}, {Tag: "node-se1"}, {Tag: "node-de1"}}, Primary: "node-fi1"}
+	// текущая нода отсутствует в замерах (429) — не переключаем
+	if got := pickPrimary(set, map[string]float64{"node-se1": 50, "node-de1": 40}); got != "node-fi1" {
+		t.Fatalf("незамеренная текущая нода переключилась на %s", got)
+	}
+	// ни одной измеренной авто-ноды
+	if got := pickPrimary(set, map[string]float64{}); got != "node-fi1" {
+		t.Fatalf("пустые замеры переключили на %s", got)
+	}
+	// приоритетная отсутствует в замерах (429)
+	set.Preferred = "node-fi1"
+	if got := pickPrimary(set, map[string]float64{"node-se1": 90}); got != "node-fi1" {
+		t.Fatalf("незамеренная приоритетная переключилась на %s", got)
+	}
+	// все нули — основная не меняется
+	set.Preferred = ""
+	set.Primary = "node-se1"
+	if got := pickPrimary(set, map[string]float64{"node-fi1": 0, "node-se1": 0}); got != "node-se1" {
+		t.Fatalf("при нулях основная сменилась на %s", got)
+	}
+	// текущая замерена, другая попала под 429 — переключаем только при >=1.3x
+	set.Primary = "node-fi1"
+	if got := pickPrimary(set, map[string]float64{"node-fi1": 30, "node-se1": 38}); got != "node-fi1" {
+		t.Fatalf("при недостаточном выигрыше переключилось на %s", got)
+	}
+	if got := pickPrimary(set, map[string]float64{"node-fi1": 30, "node-se1": 40}); got != "node-se1" {
+		t.Fatalf("при >=1.3x не переключилось на node-se1: %s", got)
+	}
+}
+
+type fakeNodesCtrl struct {
+	router.Controller
+	tags   []string
+	speeds map[string]float64
+	errs   map[string]error
+}
+
+func (f fakeNodesCtrl) NodeTags(router.Runner) ([]string, error) { return f.tags, nil }
+func (f fakeNodesCtrl) PlanNodes(router.Runner, nodes.Set) (*router.Plan, error) {
+	return &router.Plan{}, nil
+}
+func (f fakeNodesCtrl) RestartProxy(router.Runner) error            { return nil }
+func (f fakeNodesCtrl) NodeProbe(router.Runner, string) (bool, error) { return true, nil }
+func (f fakeNodesCtrl) NodeSpeed(_ router.Runner, tag string) (float64, error) {
+	if err, ok := f.errs[tag]; ok {
+		return 0, err
+	}
+	return f.speeds[tag], nil
+}
+
+type memRunner struct{}
+
+func (memRunner) Run(string) (string, error) { return "100000\n", nil }
+
+func TestMeasureNodesRateLimited(t *testing.T) {
+	prev := nodeMeasurePause
+	nodeMeasurePause = 0
+	defer func() { nodeMeasurePause = prev }()
+
+	set := nodes.Set{Nodes: []nodes.Node{{Tag: "node-fi1"}, {Tag: "node-se1"}, {Tag: "node-de1"}}}
+	ctrl := fakeNodesCtrl{
+		tags:   []string{"node-fi1", "node-se1", "node-de1"},
+		speeds: map[string]float64{"node-se1": 42.5, "node-de1": 31.0},
+		errs:   map[string]error{"node-fi1": router.ErrRateLimited},
+	}
+	speeds, limited, err := measureNodes(memRunner{}, ctrl, set)
+	if err != nil {
+		t.Fatalf("ожидалось продолжение при 429, получили %v", err)
+	}
+	if _, ok := speeds["node-fi1"]; ok {
+		t.Fatalf("429-нода не должна попадать в speeds: %+v", speeds)
+	}
+	if strings.Join(limited, ",") != "node-fi1" {
+		t.Fatalf("limited = %v", limited)
+	}
+	if speeds["node-se1"] != 42.5 || speeds["node-de1"] != 31.0 {
+		t.Fatalf("остальные ноды не замерились: %+v", speeds)
 	}
 }
