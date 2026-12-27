@@ -136,3 +136,30 @@ func TestOnly(t *testing.T) {
 		t.Fatal("без меченых хостов берутся все")
 	}
 }
+
+func TestBackupPrefersIndependentSiteAndRoute(t *testing.T) {
+	set := Set{
+		Nodes: []Node{
+			{Tag: "node-edge-fi1"},
+			{Tag: "node-ru-fi1"},
+			{Tag: "node-edge-se1"},
+			{Tag: "node-ru-se1"},
+			{Tag: "node-edge-de1"},
+			{Tag: "node-ru-de1"},
+			{Tag: "node-kz1", ManualOnly: true},
+		},
+	}
+	set.Primary = "node-edge-fi1"
+	if got := set.Backup(); got != "node-ru-se1" {
+		t.Fatalf("edge-fi1 backup want node-ru-se1, got %s", got)
+	}
+	set.Primary = "node-ru-fi1"
+	if got := set.Backup(); got != "node-edge-se1" {
+		t.Fatalf("ru-fi1 backup want node-edge-se1, got %s", got)
+	}
+	directOnly := Set{Nodes: []Node{{Tag: "node-edge-fi1"}, {Tag: "node-edge-se1"}}}
+	directOnly.Primary = "node-edge-fi1"
+	if got := directOnly.Backup(); got != "node-edge-se1" {
+		t.Fatalf("direct-only backup want node-edge-se1, got %s", got)
+	}
+}

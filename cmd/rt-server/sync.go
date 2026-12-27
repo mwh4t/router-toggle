@@ -340,7 +340,28 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 	}
 	defer client.Close()
 
-	if measure {
+	var got router.NodesResult
+	var applyErr error
+	appliedBeforeMeasure := false
+	if measure && !dry {
+		if nc, err := router.AsNodes(ctrl); err == nil {
+			if have, err := nc.NodeTags(client); err == nil {
+				missing := false
+				for _, tag := range set.Tags() {
+					if !contains(have, tag) {
+						missing = true
+						break
+					}
+				}
+				if missing {
+					got, applyErr = router.ApplyNodes(client, ctrl, set, false)
+					appliedBeforeMeasure = true
+				}
+			}
+		}
+	}
+
+	if measure && applyErr == nil {
 		speeds, err := measureNodes(client, ctrl, set)
 		var low *lowMemError
 		switch {
@@ -370,7 +391,22 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 	res.Primary = strings.TrimPrefix(set.Main(), nodes.TagPrefix)
 	hash := set.Hash()
 
-	got, err := router.ApplyNodes(client, ctrl, set, dry)
+	var err2 error
+	if applyErr != nil {
+		err2 = applyErr
+	} else {
+		var second router.NodesResult
+		second, err2 = router.ApplyNodes(client, ctrl, set, dry)
+		if appliedBeforeMeasure {
+			got.Changed = got.Changed || second.Changed
+			if len(second.After) > 0 {
+				got.After = second.After
+			}
+		} else {
+			got = second
+		}
+	}
+	err = err2
 	res.First = len(got.Before) == 0
 	res.Added, res.Removed = tagDiff(got.Before, got.After)
 	switch {

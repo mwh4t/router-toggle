@@ -278,8 +278,31 @@ func (s Set) Main() string {
 	return firstAutomatic
 }
 
+func isCascadeTag(tag string) bool {
+	return strings.HasPrefix(tag, TagPrefix+"ru-")
+}
+
+func nodeSite(tag string) string {
+	s := strings.TrimPrefix(tag, TagPrefix)
+	s = strings.TrimPrefix(s, "edge-")
+	s = strings.TrimPrefix(s, "ru-")
+	return s
+}
+
 func (s Set) Backup() string {
 	main := s.Main()
+	mainSite := nodeSite(main)
+	mainCascade := isCascadeTag(main)
+	for _, n := range s.Nodes {
+		if n.Tag != main && !n.ManualOnly && nodeSite(n.Tag) != mainSite && isCascadeTag(n.Tag) != mainCascade {
+			return n.Tag
+		}
+	}
+	for _, n := range s.Nodes {
+		if n.Tag != main && !n.ManualOnly && nodeSite(n.Tag) != mainSite {
+			return n.Tag
+		}
+	}
 	for _, n := range s.Nodes {
 		if n.Tag != main && !n.ManualOnly {
 			return n.Tag
