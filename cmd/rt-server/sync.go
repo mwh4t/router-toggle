@@ -207,8 +207,16 @@ func (e *lowMemError) Error() string {
 // смена только при заметном выигрыше
 func pickPrimary(set nodes.Set, speeds map[string]float64) string {
 	cur := set.Main()
+	weightOf := func(tag string) float64 {
+		for _, n := range set.Nodes {
+			if n.Tag == tag {
+				return n.EffectiveWeight()
+			}
+		}
+		return 1.0
+	}
 	best := ""
-	var bestSpeed float64
+	var bestScore float64
 	for _, node := range set.Nodes {
 		if node.ManualOnly {
 			continue
@@ -217,8 +225,9 @@ func pickPrimary(set nodes.Set, speeds map[string]float64) string {
 		if !ok {
 			continue
 		}
-		if best == "" || v > bestSpeed {
-			best, bestSpeed = node.Tag, v
+		score := v * node.EffectiveWeight()
+		if best == "" || score > bestScore {
+			best, bestScore = node.Tag, score
 		}
 	}
 	if best == "" {
@@ -230,7 +239,7 @@ func pickPrimary(set nodes.Set, speeds map[string]float64) string {
 		if !measured {
 			return preferred
 		}
-		if speed == 0 && bestSpeed > 0 || speed > 0 && bestSpeed >= speed*preferMargin {
+		if speed == 0 && speeds[best] > 0 || speed > 0 && speeds[best] >= speed*preferMargin {
 			return best
 		}
 		return preferred
@@ -239,7 +248,8 @@ func pickPrimary(set nodes.Set, speeds map[string]float64) string {
 	if !measured {
 		return cur
 	}
-	if curSpeed == 0 && bestSpeed > 0 || curSpeed > 0 && bestSpeed >= curSpeed*switchMargin {
+	curScore := curSpeed * weightOf(cur)
+	if curSpeed == 0 && speeds[best] > 0 || curScore > 0 && bestScore >= curScore*switchMargin {
 		return best
 	}
 	return cur
@@ -372,6 +382,7 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 	}
 	res.Preferred = strings.TrimPrefix(rc.Preferred, nodes.TagPrefix)
 	res.Speeds = shortSpeeds(set, rc.Speeds)
+	res.MeasuredAt = rc.MeasuredAt
 	if !force && !measure && set.Hash() == rc.NodesHash {
 		res.Status = "same"
 		res.Primary = strings.TrimPrefix(set.Main(), nodes.TagPrefix)
@@ -421,6 +432,7 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 		default:
 			if len(speeds) > 0 {
 				res.Speeds = shortSpeeds(set, speeds)
+				res.MeasuredAt = time.Now().UTC()
 			}
 			if len(speeds) > 1 {
 				if len(limited) == 0 {

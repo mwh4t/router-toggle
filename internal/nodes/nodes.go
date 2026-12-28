@@ -35,6 +35,7 @@ type Node struct {
 	Tag        string
 	Name       string
 	ManualOnly bool
+	Weight     float64
 
 	Address string
 	Port    int
@@ -262,20 +263,28 @@ func (s Set) Has(tag string) bool {
 	return false
 }
 
+func (n Node) EffectiveWeight() float64 {
+	if n.Weight > 0 {
+		return n.Weight
+	}
+	return 1.0
+}
+
 func (s Set) Main() string {
-	var firstAutomatic string
+	var best string
+	var bestWeight float64
 	for _, n := range s.Nodes {
 		if n.Tag == s.Primary && (!n.ManualOnly || n.Tag == s.Preferred) {
 			return n.Tag
 		}
-		if firstAutomatic == "" && !n.ManualOnly {
-			firstAutomatic = n.Tag
+		if !n.ManualOnly && (best == "" || n.EffectiveWeight() > bestWeight) {
+			best, bestWeight = n.Tag, n.EffectiveWeight()
 		}
 	}
-	if firstAutomatic == "" && s.Has(s.Preferred) {
+	if best == "" && s.Has(s.Preferred) {
 		return s.Preferred
 	}
-	return firstAutomatic
+	return best
 }
 
 func isCascadeTag(tag string) bool {
@@ -293,20 +302,26 @@ func (s Set) Backup() string {
 	main := s.Main()
 	mainSite := nodeSite(main)
 	mainCascade := isCascadeTag(main)
-	for _, n := range s.Nodes {
-		if n.Tag != main && !n.ManualOnly && nodeSite(n.Tag) != mainSite && isCascadeTag(n.Tag) != mainCascade {
-			return n.Tag
+	pick := func(match func(Node) bool) string {
+		var best string
+		var bestWeight float64
+		for _, n := range s.Nodes {
+			if n.Tag != main && !n.ManualOnly && match(n) {
+				if best == "" || n.EffectiveWeight() > bestWeight {
+					best, bestWeight = n.Tag, n.EffectiveWeight()
+				}
+			}
 		}
+		return best
 	}
-	for _, n := range s.Nodes {
-		if n.Tag != main && !n.ManualOnly && nodeSite(n.Tag) != mainSite {
-			return n.Tag
-		}
+	if b := pick(func(n Node) bool { return nodeSite(n.Tag) != mainSite && isCascadeTag(n.Tag) != mainCascade }); b != "" {
+		return b
 	}
-	for _, n := range s.Nodes {
-		if n.Tag != main && !n.ManualOnly {
-			return n.Tag
-		}
+	if b := pick(func(n Node) bool { return nodeSite(n.Tag) != mainSite }); b != "" {
+		return b
+	}
+	if b := pick(func(Node) bool { return true }); b != "" {
+		return b
 	}
 	return main
 }

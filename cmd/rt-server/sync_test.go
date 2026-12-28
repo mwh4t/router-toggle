@@ -225,3 +225,32 @@ func TestMeasureNodesRateLimited(t *testing.T) {
 		t.Fatalf("остальные ноды не замерились: %+v", speeds)
 	}
 }
+
+func TestPickPrimaryWeights(t *testing.T) {
+	set := nodes.Set{
+		Nodes: []nodes.Node{
+			{Tag: "node-edge-fi1", Weight: 1.0},
+			{Tag: "node-edge-se1", Weight: 1.05},
+			{Tag: "node-edge-de1", Weight: 1.0},
+			{Tag: "node-ru-fi1", Weight: 0.85},
+			{Tag: "node-kz1", Weight: 0.45},
+		},
+		Primary: "node-kz1",
+	}
+	// равные скорости: kz1 (0.45) проигрывает edge-se1 (1.05) более чем в 2 раза
+	speeds := map[string]float64{
+		"node-edge-fi1": 9.0,
+		"node-edge-se1": 9.0,
+		"node-edge-de1": 9.0,
+		"node-ru-fi1":   9.0,
+		"node-kz1":      9.0,
+	}
+	if got := pickPrimary(set, speeds); got != "node-edge-se1" {
+		t.Fatalf("weighted pick want node-edge-se1, got %s", got)
+	}
+	// ручной приоритет kz1 сравнивается по сырой скорости и не слетает
+	set.Preferred = "node-kz1"
+	if got := pickPrimary(set, speeds); got != "node-kz1" {
+		t.Fatalf("preferred kz1 must stay on raw speeds, got %s", got)
+	}
+}

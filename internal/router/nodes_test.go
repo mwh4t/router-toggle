@@ -312,8 +312,8 @@ func TestSpeedOf(t *testing.T) {
 		}
 	}
 	script := speedScript("", []string{"/tmp/cfg.json"}, "{}")
-	if !strings.Contains(script, "awk") || !strings.Contains(script, "$code") {
-		t.Fatalf("speedScript должен парсить код через awk и возвращать $code:\n%s", script)
+	if !strings.Contains(script, "awk") || !strings.Contains(script, "$code") || !strings.Contains(script, "command -v curl") {
+		t.Fatalf("speedScript должен поддерживать curl и nc+awk с $code:\n%s", script)
 	}
 }
 

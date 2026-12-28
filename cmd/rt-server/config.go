@@ -28,6 +28,7 @@ type Config struct {
 	RouterHosts     []string                  `json:"router_hosts"`      // обычные ноды без метки
 	ResourceHosts   []string                  `json:"resource_hosts"`    // дополнительные хосты только для привязок
 	ManualOnlyHosts []string                  `json:"manual_only_hosts"` // исключены из автоматического выбора
+	NodeWeights     map[string]float64        `json:"node_weights,omitempty"`
 	RouterEndpoints map[string]RouterEndpoint `json:"router_endpoints"`
 	Enrollment      *enrollmentConfig         `json:"enrollment,omitempty"`
 
@@ -89,6 +90,11 @@ func LoadConfig(path string) (*Config, []byte, error) {
 				return nil, nil, fmt.Errorf("%s: некорректный адрес %q", field.name, host)
 			}
 			field.hosts[i] = host
+		}
+	}
+	for host, w := range c.NodeWeights {
+		if host != strings.ToLower(host) || !router.ValidDomain(host) || w <= 0 || w > 10 {
+			return nil, nil, fmt.Errorf("node_weights: некорректный вес для %q", host)
 		}
 	}
 	for source, endpoint := range c.RouterEndpoints {

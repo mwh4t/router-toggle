@@ -103,6 +103,9 @@ func (s *server) subscription(rc store.Router, link string) (nodes.Set, map[stri
 	}
 	for i := range set.Nodes {
 		set.Nodes[i].ManualOnly = slices.Contains(s.cfg.ManualOnlyHosts, set.Nodes[i].Address)
+		if w, ok := s.cfg.NodeWeights[set.Nodes[i].Address]; ok {
+			set.Nodes[i].Weight = w
+		}
 	}
 	applyRouterEndpoints(rc.ID, set, targets, s.cfg.RouterEndpoints)
 	set.Primary, set.Preferred = rc.Primary, rc.Preferred

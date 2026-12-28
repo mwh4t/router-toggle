@@ -72,17 +72,26 @@ const (
 func speedScript(env string, configs []string, cfg string) string {
 	req := fmt.Sprintf(`GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n`, speedPath, speedHost)
 	return strings.Join(append(probeStart(env, configs, cfg),
-		"t0=$(cut -d' ' -f1 /proc/uptime)",
-		"printf "+shq(req)+fmt.Sprintf(" | nc 127.0.0.1 %d > %s 2>/dev/null & N=$!", probePort, probeOut),
-		fmt.Sprintf("(sleep %d; kill $N 2>/dev/null) >/dev/null 2>&1 & W=$!", speedLimit),
-		"wait $N 2>/dev/null; kill $W 2>/dev/null",
-		"t1=$(cut -d' ' -f1 /proc/uptime)",
-		"code=$(head -1 " + probeOut + " 2>/dev/null | awk '{gsub(/\\r/, \"\"); print $2}')",
-		`case "$code" in [0-9][0-9][0-9]) ;; *) code=0 ;; esac`,
-		`b=0; if [ "$code" = 200 ]; then b=$(wc -c < ` + probeOut + ` 2>/dev/null); fi`,
-
-		"kill $P 2>/dev/null; rm -f " + probeFile + " " + probeOut,
-		`echo "${b:-0} $t0 $t1 $code"`,
+		"if command -v curl >/dev/null 2>&1; then",
+		fmt.Sprintf("  r=$(curl -s -o /dev/null -m %d -w '%%{size_download} %%{time_total} %%{http_code}' -H %s http://127.0.0.1:%d%s 2>/dev/null)", speedLimit, shq("Host: "+speedHost), probePort, speedPath),
+		"  set -- $r",
+		"  b=${1:-0}; dt=${2:-0}; code=${3:-0}",
+		`  case "$code" in [0-9][0-9][0-9]) ;; *) code=0 ;; esac`,
+		`  if [ "$code" != 200 ]; then b=0; fi`,
+		"  kill $P 2>/dev/null; rm -f "+probeFile+" "+probeOut,
+		`  echo "$b 0 $dt $code"`,
+		"else",
+		"  t0=$(cut -d' ' -f1 /proc/uptime)",
+		"  printf "+shq(req)+fmt.Sprintf(" | nc 127.0.0.1 %d > %s 2>/dev/null & N=$!", probePort, probeOut),
+		fmt.Sprintf("  (sleep %d; kill $N 2>/dev/null) >/dev/null 2>&1 & W=$!", speedLimit),
+		"  wait $N 2>/dev/null; kill $W 2>/dev/null",
+		"  t1=$(cut -d' ' -f1 /proc/uptime)",
+		"  code=$(head -1 "+probeOut+" 2>/dev/null | awk '{gsub(/\\r/, \"\"); print $2}')",
+		`  case "$code" in [0-9][0-9][0-9]) ;; *) code=0 ;; esac`,
+		`  b=0; if [ "$code" = 200 ]; then b=$(wc -c < `+probeOut+` 2>/dev/null); fi`,
+		"  kill $P 2>/dev/null; rm -f "+probeFile+" "+probeOut,
+		`  echo "${b:-0} $t0 $t1 $code"`,
+		"fi",
 	), "\n")
 }
 

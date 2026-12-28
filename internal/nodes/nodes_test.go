@@ -163,3 +163,27 @@ func TestBackupPrefersIndependentSiteAndRoute(t *testing.T) {
 		t.Fatalf("direct-only backup want node-edge-se1, got %s", got)
 	}
 }
+
+func TestMainAndBackupRespectWeights(t *testing.T) {
+	set := Set{
+		Nodes: []Node{
+			{Tag: "node-kz1", Weight: 0.45},
+			{Tag: "node-ru-fi1", Weight: 0.85},
+			{Tag: "node-edge-fi1", Weight: 1.0},
+			{Tag: "node-edge-se1", Weight: 1.05},
+			{Tag: "node-ru-se1", Weight: 0.85},
+			{Tag: "node-edge-de1", Weight: 1.0},
+		},
+	}
+	if got := set.Main(); got != "node-edge-se1" {
+		t.Fatalf("Main want node-edge-se1, got %s", got)
+	}
+	set.Primary = "node-edge-se1"
+	if got := set.Backup(); got != "node-ru-fi1" {
+		t.Fatalf("Backup want node-ru-fi1 (other site + cascade + highest weight), got %s", got)
+	}
+	set.Primary = "node-ru-fi1"
+	if got := set.Backup(); got != "node-edge-se1" {
+		t.Fatalf("Backup for ru-fi1 want node-edge-se1, got %s", got)
+	}
+}

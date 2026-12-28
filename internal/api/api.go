@@ -285,8 +285,9 @@ type SyncResult struct {
 	Primary   string             `json:"primary,omitempty"`
 	Preferred string             `json:"preferred,omitempty"`
 	Tags      []string           `json:"tags,omitempty"` // в том же порядке, что nodes
-	Switched  bool               `json:"switched,omitempty"`
-	Speeds    map[string]float64 `json:"speeds,omitempty"`
+	Switched   bool               `json:"switched,omitempty"`
+	Speeds     map[string]float64 `json:"speeds,omitempty"`
+	MeasuredAt time.Time          `json:"measured_at,omitempty"`
 }
 
 type SyncResponse struct {
