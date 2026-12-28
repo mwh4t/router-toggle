@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -252,5 +253,76 @@ func TestPickPrimaryWeights(t *testing.T) {
 	set.Preferred = "node-kz1"
 	if got := pickPrimary(set, speeds); got != "node-kz1" {
 		t.Fatalf("preferred kz1 must stay on raw speeds, got %s", got)
+	}
+}
+
+func TestRecordMeasureOutcome(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "rt.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.AddRouter(store.Router{
+		Name:       "r1",
+		Firmware:   "openwrt",
+		TunnelPort: 22199,
+		SSHUser:    "root",
+		AuthType:   "key",
+		AuthSecret: "x",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetPrimary(id, "node-fi1"); err != nil {
+		t.Fatal(err)
+	}
+	initSpeeds := map[string]float64{"node-fi1": 10, "node-se1": 10}
+	if err := st.SetSpeeds(id, initSpeeds); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := st.Router(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := nodes.Set{
+		Nodes:   []nodes.Node{{Tag: "node-fi1"}, {Tag: "node-se1"}},
+		Primary: "node-fi1",
+	}
+	s := &server{st: st}
+
+	// dry=true must preview switch without persisting primary_tag
+	var dryRes api.SyncResult
+	drySet := set
+	applyMeasureResult(s, rc, &drySet, &dryRes, map[string]float64{"node-fi1": 10, "node-se1": 50}, nil, true)
+	if !dryRes.Switched || drySet.Primary != "node-se1" {
+		t.Fatalf("dry preview expected switch to node-se1, got switched=%v primary=%s", dryRes.Switched, drySet.Primary)
+	}
+	afterDry, err := st.Router(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterDry.Primary != "node-fi1" {
+		t.Fatalf("dry run mutated stored primary: %s", afterDry.Primary)
+	}
+	if afterDry.Speeds["node-se1"] != 50 {
+		t.Fatalf("dry run did not save full speeds: %+v", afterDry.Speeds)
+	}
+
+	// rate-limited partial measure must not mutate stored primary or speeds
+	if err := st.SetSpeeds(id, initSpeeds); err != nil {
+		t.Fatal(err)
+	}
+	var limRes api.SyncResult
+	limSet := set
+	applyMeasureResult(s, rc, &limSet, &limRes, map[string]float64{"node-fi1": 10, "node-se1": 90}, []string{"node-de1"}, false)
+	if limRes.Switched || limSet.Primary != "node-fi1" {
+		t.Fatalf("partial measure switched primary: switched=%v primary=%s", limRes.Switched, limSet.Primary)
+	}
+	afterLim, err := st.Router(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterLim.Primary != "node-fi1" || afterLim.Speeds["node-se1"] != 10 {
+		t.Fatalf("partial measure mutated DB: primary=%s speeds=%+v", afterLim.Primary, afterLim.Speeds)
 	}
 }

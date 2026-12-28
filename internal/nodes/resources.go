@@ -71,7 +71,7 @@ var resourcePresets = []ResourcePreset{
 	},
 	{
 		Resource: GeminiResource,
-		Name:     "Gemini / Google",
+		Name:     "Google DeepMind (Gemini)",
 		Category: "google-gemini",
 		matchers: []string{
 			"domain:gemini.google.com",

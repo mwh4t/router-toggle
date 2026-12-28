@@ -365,6 +365,47 @@ func (s *server) syncRouter(rc store.Router, dry, force, measure bool) api.SyncR
 	return s.syncRouterLocked(rc, dry, force, measure)
 }
 
+func applyMeasureResult(
+	s *server,
+	rc store.Router,
+	set *nodes.Set,
+	res *api.SyncResult,
+	speeds map[string]float64,
+	limited []string,
+	dry bool,
+) {
+	if len(speeds) > 0 {
+		res.Speeds = shortSpeeds(*set, speeds)
+		res.MeasuredAt = time.Now().UTC()
+	}
+	if len(speeds) > 1 && len(limited) == 0 {
+		_ = s.st.SetSpeeds(rc.ID, speeds)
+		best := pickPrimary(*set, speeds)
+		if best != set.Main() {
+			res.Switched = true
+			set.Primary = best
+		} else {
+			set.Primary = set.Main()
+		}
+		if set.Has(rc.Preferred) && best != rc.Preferred {
+			res.Message = "приоритетная " + strings.TrimPrefix(rc.Preferred, nodes.TagPrefix) +
+				" вдвое медленнее, до следующего замера основная " + strings.TrimPrefix(best, nodes.TagPrefix)
+		}
+		if !dry {
+			// выбор хранится сразу, применится этой или следующей сверкой
+			_ = s.st.SetPrimary(rc.ID, set.Primary)
+		}
+	}
+	if len(limited) > 0 {
+		note := "ограничение замера (429): " + strings.Join(shortTags(limited), ", ")
+		if res.Message != "" {
+			res.Message += "; " + note
+		} else {
+			res.Message = note
+		}
+	}
+}
+
 func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api.SyncResult {
 	res := api.SyncResult{Router: routerInfo(rc, actor{admin: true}), Sub: maskSub(rc.SubURL)}
 	if rc.SubURL == "" {
@@ -430,36 +471,7 @@ func (s *server) syncRouterLocked(rc store.Router, dry, force, measure bool) api
 		case err != nil:
 			res.Message = "замер не удался: " + err.Error()
 		default:
-			if len(speeds) > 0 {
-				res.Speeds = shortSpeeds(set, speeds)
-				res.MeasuredAt = time.Now().UTC()
-			}
-			if len(speeds) > 1 {
-				if len(limited) == 0 {
-					_ = s.st.SetSpeeds(rc.ID, speeds)
-				}
-				best := pickPrimary(set, speeds)
-				if best != set.Main() {
-					res.Switched = true
-					set.Primary = best
-				} else {
-					set.Primary = set.Main()
-				}
-				if set.Has(rc.Preferred) && best != rc.Preferred {
-					res.Message = "приоритетная " + strings.TrimPrefix(rc.Preferred, nodes.TagPrefix) +
-						" вдвое медленнее, до следующего замера основная " + strings.TrimPrefix(best, nodes.TagPrefix)
-				}
-				// выбор хранится сразу, применится этой или следующей сверкой
-				_ = s.st.SetPrimary(rc.ID, set.Primary)
-			}
-			if len(limited) > 0 {
-				note := "ограничение замера (429): " + strings.Join(shortTags(limited), ", ")
-				if res.Message != "" {
-					res.Message += "; " + note
-				} else {
-					res.Message = note
-				}
-			}
+			applyMeasureResult(s, rc, &set, &res, speeds, limited, dry)
 		}
 	}
 	res.Primary = strings.TrimPrefix(set.Main(), nodes.TagPrefix)
