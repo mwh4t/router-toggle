@@ -3,6 +3,7 @@ package router
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -315,6 +316,44 @@ func TestSpeedOf(t *testing.T) {
 	if !strings.Contains(script, "awk") || !strings.Contains(script, "$code") || !strings.Contains(script, "command -v curl") {
 		t.Fatalf("speedScript должен поддерживать curl и nc+awk с $code:\n%s", script)
 	}
+}
+
+func TestNodeSpeedRateLimitFallback(t *testing.T) {
+	// успех на резервном хосте после 429 от основного
+	r := &seqScriptRunner{outs: []string{"0 1.0 2.0 429", "10485760 0 2.0 200"}}
+	got, err := (OpenWrt{}).NodeSpeed(r, "node-fi1")
+	if err != nil {
+		t.Fatalf("ожидался успех фолбэка, получили %v", err)
+	}
+	if got < 41.9 || got > 42.0 {
+		t.Fatalf("неожиданная скорость %v", got)
+	}
+	if len(r.cmds) != 2 || !strings.Contains(r.cmds[0], speedHost) || !strings.Contains(r.cmds[1], speedFallbackHost) {
+		t.Fatalf("неожиданные команды: %v", r.cmds)
+	}
+
+	// двойной 429 должен вернуть ErrRateLimited
+	r2 := &seqScriptRunner{outs: []string{"0 1.0 2.0 429", "0 1.0 2.0 429"}}
+	if _, err := (Keenetic{}).NodeSpeed(r2, "node-fi1"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("ожидался ErrRateLimited при двойном 429, получили %v", err)
+	}
+	if len(r2.cmds) != 2 || !strings.Contains(r2.cmds[1], speedFallbackPath) {
+		t.Fatalf("фолбэк для keenetic не вызвался: %v", r2.cmds)
+	}
+}
+
+type seqScriptRunner struct {
+	outs []string
+	cmds []string
+}
+
+func (s *seqScriptRunner) Run(cmd string) (string, error) {
+	s.cmds = append(s.cmds, cmd)
+	idx := len(s.cmds) - 1
+	if idx >= len(s.outs) {
+		return "", fmt.Errorf("unexpected call %d", idx)
+	}
+	return s.outs[idx], nil
 }
 
 type scriptRunner struct{ out string }

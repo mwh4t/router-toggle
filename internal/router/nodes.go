@@ -3,6 +3,7 @@ package router
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -362,8 +363,13 @@ func (Keenetic) NodeSpeed(r Runner, tag string) (float64, error) {
 	if !nodeTagRe.MatchString(tag) {
 		return 0, fmt.Errorf("недопустимый тег %q", tag)
 	}
-	return speedOf(r, speedScript("", []string{keeneticOutboundsPath},
-		probeConfig([]string{probeInboundTo("rt-probe", speedHost)}, "rt-probe", tag)))
+	v, err := speedOf(r, speedScriptFor("", []string{keeneticOutboundsPath},
+		probeConfig([]string{probeInboundTo("rt-probe", speedHost)}, "rt-probe", tag), speedHost, speedPath))
+	if errors.Is(err, ErrRateLimited) {
+		return speedOf(r, speedScriptFor("", []string{keeneticOutboundsPath},
+			probeConfig([]string{probeInboundTo("rt-probe", speedFallbackHost)}, "rt-probe", tag), speedFallbackHost, speedFallbackPath))
+	}
+	return v, err
 }
 
 func (Keenetic) NodeProbe(r Runner, tag string) (bool, error) {
@@ -663,8 +669,13 @@ func (OpenWrt) NodeSpeed(r Runner, tag string) (float64, error) {
 	if !nodeTagRe.MatchString(tag) {
 		return 0, fmt.Errorf("недопустимый тег %q", tag)
 	}
-	return speedOf(r, speedScript("XRAY_LOCATION_ASSET=/usr/share/xray ", []string{openwrtXrayConfigPath},
-		probeConfig([]string{probeInboundTo("all-in", speedHost), openwrtProbeDNS()}, "all-in", tag)))
+	v, err := speedOf(r, speedScriptFor("XRAY_LOCATION_ASSET=/usr/share/xray ", []string{openwrtXrayConfigPath},
+		probeConfig([]string{probeInboundTo("all-in", speedHost), openwrtProbeDNS()}, "all-in", tag), speedHost, speedPath))
+	if errors.Is(err, ErrRateLimited) {
+		return speedOf(r, speedScriptFor("XRAY_LOCATION_ASSET=/usr/share/xray ", []string{openwrtXrayConfigPath},
+			probeConfig([]string{probeInboundTo("all-in", speedFallbackHost), openwrtProbeDNS()}, "all-in", tag), speedFallbackHost, speedFallbackPath))
+	}
+	return v, err
 }
 
 func (OpenWrt) NodeProbe(r Runner, tag string) (bool, error) {

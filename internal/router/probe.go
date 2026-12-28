@@ -64,16 +64,22 @@ func probeStart(env string, configs []string, cfg string) []string {
 
 // замер скорости через ноду
 const (
-	speedHost  = "speed.cloudflare.com"
-	speedPath  = "/__down?bytes=10000000"
-	speedLimit = 15
+	speedHost         = "speed.cloudflare.com"
+	speedPath         = "/__down?bytes=10000000"
+	speedFallbackHost = "cachefly.cachefly.net"
+	speedFallbackPath = "/10mb.test"
+	speedLimit        = 15
 )
 
 func speedScript(env string, configs []string, cfg string) string {
-	req := fmt.Sprintf(`GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n`, speedPath, speedHost)
+	return speedScriptFor(env, configs, cfg, speedHost, speedPath)
+}
+
+func speedScriptFor(env string, configs []string, cfg, host, path string) string {
+	req := fmt.Sprintf(`GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n`, path, host)
 	return strings.Join(append(probeStart(env, configs, cfg),
 		"if command -v curl >/dev/null 2>&1; then",
-		fmt.Sprintf("  r=$(curl -s -o /dev/null -m %d -w '%%{size_download} %%{time_total} %%{http_code}' -H %s http://127.0.0.1:%d%s 2>/dev/null)", speedLimit, shq("Host: "+speedHost), probePort, speedPath),
+		fmt.Sprintf("  r=$(curl -s -o /dev/null -m %d -w '%%{size_download} %%{time_total} %%{http_code}' -H %s http://127.0.0.1:%d%s 2>/dev/null)", speedLimit, shq("Host: "+host), probePort, path),
 		"  set -- $r",
 		"  b=${1:-0}; dt=${2:-0}; code=${3:-0}",
 		`  case "$code" in [0-9][0-9][0-9]) ;; *) code=0 ;; esac`,
