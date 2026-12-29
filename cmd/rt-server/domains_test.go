@@ -36,6 +36,9 @@ func TestPrepareBatchDomains(t *testing.T) {
 	if _, code := s.prepareBatchDomains(rc, a, router.KindDomain, []string{"not a domain"}); code != api.ErrDomainInvalid {
 		t.Fatalf("invalid domain must fail with ErrDomainInvalid, got %s", code)
 	}
+	if _, code := s.prepareBatchDomains(rc, a, router.KindDomain, []string{"letterboxd.com", "   "}); code != api.ErrDomainInvalid {
+		t.Fatalf("blank entry in batch must fail with ErrDomainInvalid, got %s", code)
+	}
 	tooMany := make([]string, maxBatchDomains+1)
 	for i := range tooMany {
 		tooMany[i] = "example.com"

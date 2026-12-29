@@ -193,7 +193,11 @@ func (s *server) changeDomains(w http.ResponseWriter, r *http.Request, add bool)
 		return
 	}
 
-	if add && len(req.Names) > 0 {
+	if len(req.Names) > 0 {
+		if !add {
+			writeError(w, http.StatusBadRequest, api.ErrDomainInvalid, nil)
+			return
+		}
 		s.addDomainsBatch(w, rc, a, req.Kind, req.Names)
 		return
 	}
