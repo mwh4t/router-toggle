@@ -14,7 +14,10 @@ import (
 	"router-toggle/internal/store"
 )
 
-const openwrtCategoryLimit = 1500
+const (
+	openwrtCategoryLimit = 1500
+	maxBatchDomains      = 10
+)
 
 func (s *server) loadGeosite() {
 	if err := s.geo.Load(s.cfg.GeositePath); err == nil {
@@ -130,6 +133,52 @@ func (s *server) handleDomainRemove(w http.ResponseWriter, r *http.Request) {
 	s.changeDomains(w, r, false)
 }
 
+func (s *server) prepareBatchDomains(rc store.Router, a actor, kind string, names []string) ([]router.DomainEntry, string) {
+	if kind != router.KindDomain || len(names) == 0 || len(names) > maxBatchDomains {
+		return nil, api.ErrDomainInvalid
+	}
+	seen := make(map[string]bool, len(names))
+	entries := make([]router.DomainEntry, 0, len(names))
+	for _, raw := range names {
+		e := router.DomainEntry{Kind: router.KindDomain, Name: strings.ToLower(strings.TrimSpace(raw))}
+		if code := s.checkNew(rc, a, &e); code != "" {
+			return nil, code
+		}
+		if seen[e.Name] {
+			continue
+		}
+		seen[e.Name] = true
+		entries = append(entries, e)
+	}
+	if len(entries) == 0 {
+		return nil, api.ErrDomainInvalid
+	}
+	return entries, ""
+}
+
+func mergeBatchDomains(current, batch []router.DomainEntry, hasElsewhere func(router.DomainEntry) bool) ([]router.DomainEntry, []string) {
+	existing := make(map[string]bool, len(current))
+	next := make([]router.DomainEntry, 0, len(current)+len(batch))
+	for _, e := range current {
+		existing[e.Kind+":"+e.Name] = true
+		next = append(next, e)
+	}
+	var added []string
+	for _, e := range batch {
+		key := e.Kind + ":" + e.Name
+		if existing[key] {
+			continue
+		}
+		if hasElsewhere != nil && hasElsewhere(e) {
+			continue
+		}
+		existing[key] = true
+		next = append(next, e)
+		added = append(added, e.Name)
+	}
+	return next, added
+}
+
 func (s *server) changeDomains(w http.ResponseWriter, r *http.Request, add bool) {
 	var req api.DomainChangeRequest
 	if !s.decode(w, r, &req) {
@@ -141,6 +190,11 @@ func (s *server) changeDomains(w http.ResponseWriter, r *http.Request, add bool)
 	}
 	rc, ok := s.pick(w, a, req.RouterID)
 	if !ok {
+		return
+	}
+
+	if add && len(req.Names) > 0 {
+		s.addDomainsBatch(w, rc, a, req.Kind, req.Names)
 		return
 	}
 
@@ -208,6 +262,61 @@ func (s *server) changeDomains(w http.ResponseWriter, r *http.Request, add bool)
 		return
 	}
 	s.st.Log(rc.ID, actorName(a), op, add, "ok", entry.Kind+":"+entry.Name)
+
+	writeJSON(w, http.StatusOK, api.DomainsResponse{
+		Router:  routerInfo(rc, a),
+		Entries: toAPI(next),
+	})
+}
+
+func (s *server) addDomainsBatch(w http.ResponseWriter, rc store.Router, a actor, kind string, names []string) {
+	batch, code := s.prepareBatchDomains(rc, a, kind, names)
+	if code != "" {
+		writeError(w, http.StatusBadRequest, code, nil)
+		return
+	}
+	if !s.locks.acquire(rc.ID) {
+		writeError(w, http.StatusConflict, api.ErrRouterBusy, nil)
+		return
+	}
+	defer s.locks.release(rc.ID)
+
+	client, ctrl, err := s.connect(rc)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, errorCode(err), err)
+		return
+	}
+	defer client.Close()
+
+	dc, err := router.AsDomains(ctrl)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, api.ErrUnknownFormat, err)
+		return
+	}
+	current, err := dc.ListDomains(client)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, errorCode(err), err)
+		return
+	}
+
+	next, added := mergeBatchDomains(current, batch, func(e router.DomainEntry) bool {
+		has, err := dc.HasElsewhere(client, e)
+		return err == nil && has
+	})
+	if len(added) == 0 {
+		writeError(w, http.StatusConflict, api.ErrDomainExists, nil)
+		return
+	}
+	detail := "domain:" + strings.Join(added, ",")
+	if err := router.ApplyDomains(client, dc, next, s.expand); err != nil {
+		code := errorCode(err)
+		s.st.Log(rc.ID, actorName(a), "domain_add", true, code, detail+": "+err.Error())
+		s.tg.Send(fmt.Sprintf("%d:domain_add:%s", rc.ID, code),
+			fmt.Sprintf("🟠 %s · %s\nдобавить %s · %s\n\n%v", code, rc.Name, strings.Join(added, ", "), actorName(a), err))
+		writeError(w, http.StatusBadGateway, code, err)
+		return
+	}
+	s.st.Log(rc.ID, actorName(a), "domain_add", true, "ok", detail)
 
 	writeJSON(w, http.StatusOK, api.DomainsResponse{
 		Router:  routerInfo(rc, a),

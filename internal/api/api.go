@@ -82,10 +82,11 @@ type DomainSearchResponse struct {
 }
 
 type DomainChangeRequest struct {
-	Code     string `json:"code,omitempty"`
-	RouterID int    `json:"router_id,omitempty"`
-	Kind     string `json:"kind"`
-	Name     string `json:"name"`
+	Code     string   `json:"code,omitempty"`
+	RouterID int      `json:"router_id,omitempty"`
+	Kind     string   `json:"kind"`
+	Name     string   `json:"name"`
+	Names    []string `json:"names,omitempty"`
 }
 
 type ResourceRoutesRequest struct {
