@@ -98,6 +98,21 @@ func (s *server) handleDomainSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := api.DomainSearchResponse{}
+	if len(req.Domains) > 0 || strings.TrimSpace(req.Label) != "" {
+		matches, exact := s.geo.MatchAI(req.Label, req.Domains, 2)
+		for _, m := range matches {
+			if rc.Firmware == router.FirmwareOpenWrt && !a.admin {
+				if domains, _ := s.geo.Expand(m.Name); len(domains) > openwrtCategoryLimit {
+					continue
+				}
+			}
+			out.Matches = append(out.Matches, api.DomainMatch{Name: m.Name, Size: m.Size})
+		}
+		out.ExactLabel = exact && len(out.Matches) > 0
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+
 	searchQuery := req.Query
 	if d := normalizeDomain(req.Query); router.ValidDomain(d) {
 		out.Domain = d

@@ -1,10 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"reflect"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
+
 	"router-toggle/internal/api"
+	"router-toggle/internal/auth"
+	"router-toggle/internal/geosite"
 	"router-toggle/internal/router"
 	"router-toggle/internal/store"
 )
@@ -70,5 +79,83 @@ func TestMergeBatchDomains(t *testing.T) {
 	})
 	if len(addedAll) != 0 {
 		t.Fatalf("expected no newly added domains, got %v", addedAll)
+	}
+}
+
+func TestHandleDomainSearchMatchAI(t *testing.T) {
+	st, err := store.Open(t.TempDir() + "/rt.db")
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	defer st.Close()
+
+	makeRule := func(typ int, value string) []byte {
+		var b []byte
+		b = protowire.AppendTag(b, 1, protowire.VarintType)
+		b = protowire.AppendVarint(b, uint64(typ))
+		b = protowire.AppendTag(b, 2, protowire.BytesType)
+		return protowire.AppendString(b, value)
+	}
+	makeSite := func(code string, rules ...[]byte) []byte {
+		var b []byte
+		b = protowire.AppendTag(b, 1, protowire.BytesType)
+		b = protowire.AppendString(b, code)
+		for _, r := range rules {
+			b = protowire.AppendTag(b, 2, protowire.BytesType)
+			b = protowire.AppendBytes(b, r)
+		}
+		return b
+	}
+	var dlc []byte
+	dlc = protowire.AppendTag(dlc, 1, protowire.BytesType)
+	dlc = protowire.AppendBytes(dlc, makeSite("TIKTOK", makeRule(geosite.TypeDomain, "tiktok.com")))
+	dlc = protowire.AppendTag(dlc, 1, protowire.BytesType)
+	dlc = protowire.AppendBytes(dlc, makeSite("BYTEDANCE", makeRule(geosite.TypeDomain, "tiktok.com"), makeRule(geosite.TypeDomain, "byteoversea.com")))
+	dlc = protowire.AppendTag(dlc, 1, protowire.BytesType)
+	dlc = protowire.AppendBytes(dlc, makeSite("ADOBE", makeRule(geosite.TypeDomain, "adobe.com"), makeRule(geosite.TypeDomain, "behance.net")))
+
+	tmp := t.TempDir() + "/dlc.dat"
+	if err := os.WriteFile(tmp, dlc, 0o600); err != nil {
+		t.Fatalf("write dlc: %v", err)
+	}
+	geo := geosite.NewIndex()
+	if err := geo.Load(tmp); err != nil {
+		t.Fatalf("load dlc: %v", err)
+	}
+
+	rid, err := st.AddRouter(store.Router{Name: "test", Firmware: router.FirmwareOpenWrt, TunnelPort: 22001})
+	if err != nil {
+		t.Fatalf("add router: %v", err)
+	}
+
+	s := &server{cfg: &Config{AdminCode: "ADMIN-CODE"}, st: st, geo: geo, limiter: auth.NewLimiter()}
+
+	// exact label match
+	body, _ := json.Marshal(api.DomainSearchRequest{Code: "ADMIN-CODE", RouterID: rid, Label: "tiktok", Domains: []string{"tiktok.com", "byteoversea.com"}})
+	req := httptest.NewRequest(http.MethodPost, "/v1/domains/search", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	s.handleDomainSearch(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp api.DomainSearchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode resp: %v", err)
+	}
+	if !resp.ExactLabel || len(resp.Matches) != 1 || resp.Matches[0].Name != "tiktok" {
+		t.Fatalf("unexpected exact response: %+v", resp)
+	}
+
+	// non-exact match
+	body2, _ := json.Marshal(api.DomainSearchRequest{Code: "ADMIN-CODE", RouterID: rid, Label: "behance", Domains: []string{"behance.net"}})
+	req2 := httptest.NewRequest(http.MethodPost, "/v1/domains/search", bytes.NewReader(body2))
+	rec2 := httptest.NewRecorder()
+	s.handleDomainSearch(rec2, req2)
+	var resp2 api.DomainSearchResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatalf("decode resp2: %v", err)
+	}
+	if resp2.ExactLabel || len(resp2.Matches) != 1 || resp2.Matches[0].Name != "adobe" {
+		t.Fatalf("unexpected non-exact response: %+v", resp2)
 	}
 }

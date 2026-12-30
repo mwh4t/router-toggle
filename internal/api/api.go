@@ -66,9 +66,11 @@ type DomainsResponse struct {
 }
 
 type DomainSearchRequest struct {
-	Code     string `json:"code,omitempty"`
-	RouterID int    `json:"router_id,omitempty"`
-	Query    string `json:"query"`
+	Code     string   `json:"code,omitempty"`
+	RouterID int      `json:"router_id,omitempty"`
+	Query    string   `json:"query"`
+	Label    string   `json:"label,omitempty"`
+	Domains  []string `json:"domains,omitempty"`
 }
 
 type DomainMatch struct {
@@ -77,8 +79,9 @@ type DomainMatch struct {
 }
 
 type DomainSearchResponse struct {
-	Matches []DomainMatch `json:"matches"`
-	Domain  string        `json:"domain,omitempty"` // запрос похож на домен
+	Matches    []DomainMatch `json:"matches"`
+	Domain     string        `json:"domain,omitempty"` // запрос похож на домен
+	ExactLabel bool          `json:"exact_label,omitempty"`
 }
 
 type DomainChangeRequest struct {

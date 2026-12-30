@@ -123,3 +123,87 @@ func TestSearchDomainSubdomainAndURL(t *testing.T) {
 		t.Fatalf("TypeFull matched subdomain unexpectedly: %+v", m)
 	}
 }
+
+func TestSearchRussianAliasesNormalized(t *testing.T) {
+	x := sample()
+	x.sets["tiktok"] = []Rule{{Type: TypeDomain, Value: "tiktok.com"}}
+	x.sets["youtube"] = []Rule{{Type: TypeDomain, Value: "youtube.com"}}
+	x.sets["telegram"] = []Rule{{Type: TypeDomain, Value: "t.me"}}
+	x.sets["google-gemini"] = []Rule{{Type: TypeDomain, Value: "gemini.google.com"}}
+
+	for _, q := range []string{"тикток", "Тик ток", "тик-ток", "тик_ток"} {
+		m := x.Search(q, 5)
+		if len(m) == 0 || m[0].Name != "tiktok" {
+			t.Fatalf("query %q expected tiktok first, got %+v", q, m)
+		}
+	}
+	if m := x.Search("ютьюб", 5); len(m) == 0 || m[0].Name != "youtube" {
+		t.Fatalf("expected youtube for ютьюб, got %+v", m)
+	}
+	if m := x.Search("телега", 5); len(m) == 0 || m[0].Name != "telegram" {
+		t.Fatalf("expected telegram for телега, got %+v", m)
+	}
+	if m := x.Search("гугл джемини", 5); len(m) == 0 || m[0].Name != "google-gemini" {
+		t.Fatalf("expected google-gemini for гугл джемини, got %+v", m)
+	}
+}
+
+func TestMatchAIExactNonExactAndStrictCoverage(t *testing.T) {
+	x := NewIndex()
+	x.sets["tiktok"] = []Rule{
+		{Type: TypeDomain, Value: "tiktok.com"},
+		{Type: TypeDomain, Value: "tiktokv.com"},
+		{Type: TypeDomain, Value: "musical.ly"},
+	}
+	x.sets["bytedance"] = make([]Rule, 250)
+	x.sets["bytedance"][0] = Rule{Type: TypeDomain, Value: "tiktok.com"}
+	x.sets["bytedance"][1] = Rule{Type: TypeDomain, Value: "tiktokv.com"}
+	x.sets["bytedance"][2] = Rule{Type: TypeDomain, Value: "musical.ly"}
+	x.sets["bytedance"][3] = Rule{Type: TypeDomain, Value: "ibytedtos.com"}
+	x.sets["bytedance"][4] = Rule{Type: TypeDomain, Value: "byteoversea.com"}
+	for i := 5; i < 250; i++ {
+		x.sets["bytedance"][i] = Rule{Type: TypeDomain, Value: "bd.example"}
+	}
+	x.sets["connectivity-check"] = []Rule{
+		{Type: TypeFull, Value: "test.steampowered.com"},
+	}
+	x.sets["steam"] = []Rule{
+		{Type: TypeDomain, Value: "steampowered.com"},
+		{Type: TypeDomain, Value: "steamcommunity.com"},
+	}
+	x.sets["xai"] = []Rule{{Type: TypeDomain, Value: "x.ai"}}
+	x.sets["twitter"] = []Rule{{Type: TypeDomain, Value: "x.com"}}
+	x.sets["adobe"] = []Rule{{Type: TypeDomain, Value: "adobe.com"}, {Type: TypeDomain, Value: "behance.net"}}
+	x.sets["telegram"] = []Rule{{Type: TypeDomain, Value: "t.me"}}
+	x.sets["empty-label"] = []Rule{{Type: TypeDomain, Value: "other.example"}}
+
+	// exact label returns single focused category and drops conglomerate
+	m, exact := x.MatchAI("tiktok", []string{"tiktok.com", "tiktokv.com", "musical.ly", "ibytedtos.com", "byteoversea.com"}, 2)
+	if !exact || len(m) != 1 || m[0].Name != "tiktok" {
+		t.Fatalf("expected exact [tiktok], got %+v exact=%v", m, exact)
+	}
+
+	// strict coverage does not match test.steampowered.com for steampowered.com
+	m, exact = x.MatchAI("steam", []string{"steampowered.com", "steamcommunity.com"}, 2)
+	if !exact || len(m) != 1 || m[0].Name != "steam" {
+		t.Fatalf("expected exact [steam], got %+v exact=%v", m, exact)
+	}
+	m, exact = x.MatchAI("valve", []string{"steampowered.com"}, 2)
+	if exact || len(m) != 1 || m[0].Name != "steam" {
+		t.Fatalf("expected non-exact [steam] without connectivity-check, got %+v exact=%v", m, exact)
+	}
+
+	// non-exact label still finds covering parent
+	m, exact = x.MatchAI("behance", []string{"behance.net"}, 2)
+	if exact || len(m) != 1 || m[0].Name != "adobe" {
+		t.Fatalf("expected non-exact [adobe], got %+v exact=%v", m, exact)
+	}
+
+	// telegram is skipped and 0-hit label does not match
+	if m, _ := x.MatchAI("telegram", []string{"t.me"}, 2); len(m) != 0 {
+		t.Fatalf("expected telegram skipped, got %+v", m)
+	}
+	if m, _ := x.MatchAI("empty-label", []string{"nowhere.example"}, 2); len(m) != 0 {
+		t.Fatalf("expected 0-hit label not matched, got %+v", m)
+	}
+}
